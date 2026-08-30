@@ -1,0 +1,6 @@
+interface:
+  display_name: "小说创作 Agent"
+  short_description: "从创作访谈到长篇写作、续写、设定管理与审校"
+  default_prompt: "使用 $novel-creation-agent 进入创作访谈模式，帮我把模糊的小说想法整理成可确认的故事方向。"
+policy:
+  allow_implicit_invocation: true

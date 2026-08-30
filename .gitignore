@@ -1,0 +1,41 @@
+.DS_Store
+.idea/
+.vscode/
+
+# Dependencies and generated output
+**/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
+web/.next/
+web/.vinext/
+web/dist/
+web/out/
+web/.vercel/
+web/.wrangler/
+web/outputs/
+web/work/
+web/
+
+# Local configuration and credentials
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+
+# Local author projects and research are private by default
+project/
+chapters/
+summaries/
+research/
+*.sqlite3
+*.db
+小说共创台*.dmg
+黎明之光-*
+AI产品Vibe Coding通用前端技术栈手册.md
+
+# Local notes and temporary exports
+*.log
+*.tmp
+*.bak
