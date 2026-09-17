@@ -1,0 +1,8 @@
+.writing-advice-card{margin:18px 0;padding:18px;background:#faf9f4;border:1px solid #deded1;border-radius:12px}
+.writing-advice-card h3{margin-top:6px;font-size:17px}
+.writing-advice-card b{font-weight:600}
+.writing-advice-card blockquote{font-size:15px;line-height:1.85}
+.writing-advice-card button{white-space:normal}
+.writing-advice footer{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.writing-advice footer small{flex-basis:100%}
+@media(max-width:700px){.writing-advice-card{padding:14px}}

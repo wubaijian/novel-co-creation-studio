@@ -1,0 +1,7 @@
+.manual-prose-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:6px 18px;background:#eef3eb;border-bottom:1px solid #d8e2d3;flex-shrink:0;font-size:12px}
+.manual-prose-tools span{color:#61745b;font-size:11px}
+.manual-prose-tools button,.manual-prose-message button{padding:6px 10px;font-size:12px}
+.manual-prose-message{padding:6px 18px;font-size:12px;line-height:1.7;flex-shrink:0;max-height:100px;overflow:auto;background:#f7f7ee}
+.manual-prose-message button{margin-left:8px}
+.cowrite-reading-layout .cowrite-prose.manual-prose-editing{background:#fffef8;box-shadow:inset 3px 0 #739366;cursor:text}
+.cowrite-reading-layout.is-manual-edit .cowrite-reading-toolbar,.cowrite-reading-layout.is-manual-edit .cowrite-reading-meta{display:none}

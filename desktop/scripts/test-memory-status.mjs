@@ -1,0 +1,14 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import ts from 'typescript';
+const source=fs.readFileSync(new URL('../src/memoryStatus.ts',import.meta.url),'utf8');const exports={};vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});
+const turn={id:'t',response:{reply:'已经记录',memoryWarning:'尚未入档',memorySkipped:[{title:'西幻规则',reason:'范围'}],memoryChangeIds:[]}};
+const row={id:'m',turnId:'t',title:'西幻规则',status:'pending'};
+assert.equal(exports.memoryStatus(turn,[]).missing,true);
+assert.equal(exports.memoryStatus(turn,[row]).missing,false,'recovered legacy record overrides historical warning');
+assert.equal(exports.memoryStatus(turn,[row]).records[0].status,'pending');
+assert.equal(exports.memoryStatus(turn,[{...row,status:'confirmed'}]).records[0].status,'confirmed');
+assert.equal(exports.memoryStatus(turn,[{...row,status:'dismissed'}]).records[0].status,'dismissed');
+assert.equal(exports.memoryStatus(turn,[{...row,turnId:'other'}]).records.length,0,'another turn cannot silence a warning');
+assert.equal(exports.memoryStatus({...turn,response:{...turn.response,memoryChangeIds:['m']}},[{...row,turnId:'old'}]).records.length,1,'deduplicated saved IDs resolve to live state');
+assert.equal(exports.memoryStatus({...turn,response:{...turn.response,memorySkipped:[{title:'missing'}]}},[row]).missing,true,'partly saved does not hide other failures');
+assert.equal(exports.memoryStatus({id:'t',response:{reply:'已记录'}},[]).records.length,0,'model statement alone is not evidence');
+console.log('PASS: inline memory status uses saved pending/confirmed/dismissed records, legacy recovery, partial failures, and turn isolation.');

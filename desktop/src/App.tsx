@@ -1,8 +1,16 @@
+import {distinctDeferredQuestions} from './questionDisplay';
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import CreativeMaintenance from "./CreativeMaintenance";
+import CoWriting from "./CoWriting";
+import CharacterNaming from "./CharacterNaming";
+import {useSafeEditor} from './useSafeEditor';
+import {useDiscussionInput} from './useDiscussionInput';
+import './Preparation.css';
+import PreparationRoom from './PreparationRoom';
 
-type Project = {
+export type Project = {
   id: string;
   title: string;
   initialIdea: string;
@@ -16,7 +24,7 @@ type CoverageItem = {
   status: "sufficient" | "partial" | "missing";
   summary: string;
 };
-type MemoryItem = {
+export type MemoryItem = {
   id: string;
   projectId: string;
   category: string;
@@ -74,7 +82,7 @@ type Provider = {
   model: string;
   configured: boolean;
 };
-type Artifact = {
+export type Artifact = {
   id: string;
   projectId: string;
   kind: string;
@@ -86,10 +94,11 @@ type Artifact = {
 };
 type TaskRoute = { task: string; providerId: string };
 type GuidancePreferences = { deferredFocuses: string[] };
-type CharacterProfile = {
+export type CharacterProfile = {
   id: string;
   projectId: string;
   name: string;
+  aliases?: string[];
   role: "protagonist" | "opponent" | "supporting" | "character";
   status: string;
   updatedAt: string;
@@ -113,7 +122,7 @@ type SettingCandidateData = {
   status: string;
   feedback: string;
 };
-type SettingQuestion = {
+export type SettingQuestion = {
   id: string;
   semanticKey: string;
   question: string;
@@ -164,7 +173,7 @@ type SettingTurn = {
   roundLimit?: number;
   reviewRequired?: boolean;
 };
-type SettingSession = {
+export type SettingSession = {
   sessionId: string;
   section: string;
   sectionLabel: string;
@@ -176,8 +185,114 @@ type SettingSession = {
   messages: Message[];
   questions: SettingQuestion[];
   draftItems: SettingDraft[];
+  proseRecords?: {id:string;title:string;content:string}[];
   memoryItems: MemoryItem[];
   lastTurn?: SettingTurn;
+};
+type OutlineChange = {
+  id: string;
+  title: string;
+  content: string;
+  changeKind: "add" | "update" | "remove" | "defer";
+  status: "pending" | "accepted" | "deferred" | "rejected";
+  sourceText: string;
+  reason: string;
+  conflictText: string;
+  updatedAt: string;
+};
+type OutlineTurn = {
+  understanding?: string;
+  draftRevision?: string;
+  sectionReady?: boolean;
+  readinessScore?: number;
+  readyReason?: string;
+  provider?: string;
+  model?: string;
+  reviewRequired?: boolean;
+  conflicts?: Array<{ description?: string; impact?: string }>;
+};
+type OutlineSnapshot = {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: string;
+};
+export type OutlineSession = {
+  sessionId: string;
+  artifactId: string;
+  sessionNo: number;
+  status: "active" | "review" | "completed";
+  roundCount: number;
+  roundLimit: number;
+  stopReason: string;
+  messages: Message[];
+  questions: SettingQuestion[];
+  changes: OutlineChange[];
+  snapshots: OutlineSnapshot[];
+  lastTurn?: OutlineTurn;
+};
+type OutlineStarter = {
+  summary: string;
+  basis: string[];
+  assumptions: string[];
+  decisions: string[];
+  sections: Array<{ title: string; content: string }>;
+  draft: string;
+  stageGoal?: string;
+  exitCondition?: string;
+  provider?: string;
+  model?: string;
+};
+type NewOutlineDraft = {
+  nodeType: string;
+  title: string;
+  parentId: string;
+  startMode: "blank" | "guided" | "ai";
+  seed: string;
+};
+type WritingProgress = { finalChapterCount: number; lastReviewedChapterCount: number; chaptersSinceReview: number; nextReviewIn: number; reviewDue: boolean };
+type CreationEvent = {
+  id: string;
+  eventType: string;
+  title: string;
+  summary: string;
+  sourceKind: string;
+  sourceId: string;
+  status: string;
+  metadataJson: string;
+  createdAt: string;
+};
+type IdeaPlacement = {
+  understanding: string;
+  targetType: string;
+  title: string;
+  content: string;
+  reason: string;
+  relatedSourceId: string;
+  provider?: string;
+  model?: string;
+};
+type StarterPackNode = { title: string; content: string; stageGoal?: string; exitCondition?: string };
+type StoryStarterPack = {
+  summary: string;
+  basis: string[];
+  assumptions: string[];
+  decisions: string[];
+  book: StarterPackNode;
+  volume: StarterPackNode;
+  phase: StarterPackNode;
+  storyline: StarterPackNode;
+  chapter: StarterPackNode;
+  scene: StarterPackNode;
+  provider?: string;
+  model?: string;
+};
+type StorylineBeat = {
+  id: string;
+  positionId: string;
+  beatType: "appear" | "progress" | "turn" | "pause" | "payoff";
+  planStatus: "planned" | "actual";
+  summary: string;
 };
 type View = "home" | "new" | "studio" | "settings";
 
@@ -231,6 +346,7 @@ const memoryStatusLabels: Record<string, string> = {
 };
 
 const memoryCategoryLabels: Record<string, string> = {
+  continuity: "伏笔与时间线",
   premise: "故事种子",
   world: "世界观",
   character: "人物",
@@ -584,6 +700,7 @@ export default function App() {
           onMemoryStatus={updateMemoryStatus}
           onRebuildMemory={rebuildMemory}
           onFinishInterview={finishInterview}
+          onRefresh={async()=>{try{setStudio(await invoke<Studio>('load_studio',{projectId:studio.project.id}));}catch(e){setError(String(e));}}}
         />
       )}
       {view === "settings" && (
@@ -721,6 +838,265 @@ function NewProject({
   );
 }
 
+const creationEventLabels: Record<string, string> = {
+  project_created: "故事建立",
+  setting_confirmed: "设定确认",
+  setting_status_changed: "设定状态变化",
+  artifact_created: "建立工作稿",
+  artifact_confirmed: "内容确认",
+  artifact_trashed: "移入历史",
+  outline_updated: "大纲更新",
+  outline_confirmed: "大纲确认",
+  chapter_finalized: "章节定稿",
+  starter_pack_adopted: "采用起步示范链",
+  idea_placed: "灵感已归位",
+  storyline_updated: "故事线轨道更新",
+  creative_review: "创作检查",
+  review_decision: "作者处理意见",
+  branch_saved: "保留备用方案",
+  branch_adopted: "采用备用方案",
+};
+
+const ideaTargetLabels: Record<string, string> = {
+  character: "人物",
+  relationship: "人物关系",
+  world: "世界规则",
+  plot: "剧情方向",
+  ending: "结局方向",
+  style: "文风",
+  storyline: "故事线",
+  phase: "剧情阶段",
+  chapter: "章节大纲",
+  scene: "场景想法",
+  continuity: "伏笔／时间事实",
+};
+
+function readCreationMeta(event: CreationEvent) {
+  try {
+    return JSON.parse(event.metadataJson || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function creationEventArea(event: CreationEvent) {
+  if (event.sourceKind === "outline" || event.eventType.startsWith("outline_") || event.eventType === "starter_pack_adopted") return "outline";
+  if (event.sourceKind === "chapter" || event.eventType === "chapter_finalized") return "drafting";
+  if (event.sourceKind === "continuity") return "continuity";
+  if (["voice", "voice_sample"].includes(event.sourceKind)) return "voice";
+  if (event.sourceKind === "review") return "editing";
+  if (event.sourceKind === "memory") {
+    const category = readCreationMeta(event).category || readCreationMeta(event).targetType;
+    return ["character", "relationship"].includes(category) ? "character" : "setting";
+  }
+  return "interview";
+}
+
+function compactEventSummary(value: string, limit = 140) {
+  const clean = value.replace(/[#>*_`\n]+/g, " ").replace(/\s+/g, " ").trim();
+  return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
+}
+
+function TimelinePeek({ projectId, scope }: { projectId: string; scope: string }) {
+  const [events, setEvents] = useState<CreationEvent[]>([]);
+  useEffect(() => {
+    invoke<CreationEvent[]>("list_creation_events", { projectId, limit: 40 })
+      .then((rows) => setEvents(rows.filter((event) => scope === "interview" || creationEventArea(event) === scope).slice(0, 3)))
+      .catch(() => setEvents([]));
+  }, [projectId, scope]);
+  return (
+    <details className="timeline-peek">
+      <summary>
+        <span>本部分最近变化</span>
+        <b>{events.length ? `${events.length} 条` : "暂无"}</b>
+      </summary>
+      {events.length ? events.map((event) => (
+        <article key={event.id}>
+          <i />
+          <div>
+            <span>{creationEventLabels[event.eventType] || "创作变化"} · {new Date(event.createdAt).toLocaleDateString("zh-CN")}</span>
+            <b>{event.title}</b>
+            {event.summary && <p>{compactEventSummary(event.summary, 100)}</p>}
+          </div>
+        </article>
+      )) : <p>这里还没有已经确认或保存的关键变化。</p>}
+    </details>
+  );
+}
+
+function IdeaInbox({
+  project,
+  artifacts,
+  onSaved,
+}: {
+  project: Project;
+  artifacts: Artifact[];
+  onSaved: () => void;
+}) {
+  const [idea, setIdea] = useState("");
+  const [placement, setPlacement] = useState<IdeaPlacement | null>(null);
+  const [parentId, setParentId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const outlineParents: Record<string, string[]> = {
+    storyline: ["book", "volume", "phase"],
+    phase: ["volume"],
+    chapter: ["volume", "phase"],
+    scene: ["chapter"],
+  };
+  const possibleParents = placement
+    ? artifacts.filter((item) => item.kind === "outline" && (outlineParents[placement.targetType] || []).includes(readArtifactMeta(item).nodeType) && item.status !== "trashed")
+    : [];
+
+  async function classify() {
+    if (!idea.trim()) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const value = await invoke<IdeaPlacement>("classify_idea", { projectId: project.id, idea });
+      const targetType = ideaTargetLabels[value.targetType] ? value.targetType : "plot";
+      const safe = {
+        ...value,
+        targetType,
+        title: value.title || idea.trim().slice(0, 18),
+        content: value.content || idea.trim(),
+        relatedSourceId: value.relatedSourceId || "",
+      };
+      setPlacement(safe);
+      const allowed = outlineParents[targetType] || [];
+      const suggested = artifacts.find((item) => item.id === safe.relatedSourceId && allowed.includes(readArtifactMeta(item).nodeType));
+      const fallback = artifacts.find((item) => item.kind === "outline" && allowed.includes(readArtifactMeta(item).nodeType) && item.status !== "trashed");
+      setParentId(suggested?.id || fallback?.id || "");
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePlacement() {
+    if (!placement) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      await invoke("save_idea_placement", {
+        projectId: project.id,
+        idea,
+        targetType: placement.targetType,
+        title: placement.title,
+        content: placement.content,
+        parentId,
+      });
+      setNotice(`已放入“${ideaTargetLabels[placement.targetType]}”，状态为“以后再想”；不会直接约束正文。`);
+      setIdea("");
+      setPlacement(null);
+      setParentId("");
+      onSaved();
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="idea-inbox">
+      <header>
+        <div>
+          <span>随手记，不必先判断放哪里</span>
+          <h2>灵感收集箱</h2>
+        </div>
+        <b>归类只是建议</b>
+      </header>
+      <div className="idea-inbox-entry">
+        <textarea value={idea} onChange={(event) => setIdea(event.target.value)} placeholder="例如：我突然想到，主角第一次见到神迹时不是敬畏，而是觉得它正在撒谎。" />
+        <button className="primary" disabled={busy || !idea.trim()} onClick={classify}>{busy ? "正在判断……" : "帮我判断放哪里"}</button>
+      </div>
+      {placement && <section className="idea-placement-review">
+        <header><div><b>AI建议放入：{ideaTargetLabels[placement.targetType]}</b><span>{placement.reason}</span></div><small>{placement.provider || "AI"} · {placement.model || "自动归类"}</small></header>
+        <label>作者可以改归属<select value={placement.targetType} onChange={(event) => {
+          const targetType = event.target.value;
+          setPlacement({ ...placement, targetType });
+          const allowed = outlineParents[targetType] || [];
+          setParentId(artifacts.find((item) => item.kind === "outline" && allowed.includes(readArtifactMeta(item).nodeType) && item.status !== "trashed")?.id || "");
+        }}>{Object.entries(ideaTargetLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+        {Object.hasOwn(outlineParents, placement.targetType) && <label>归到哪个上级下<select value={parentId} onChange={(event) => setParentId(event.target.value)}><option value="">暂不指定，先放进灵感箱</option>{possibleParents.map((item) => <option value={item.id} key={item.id}>{outlineNodeLabels[readArtifactMeta(item).nodeType]} · {item.title}</option>)}</select></label>}
+        <label>条目名称<input value={placement.title} onChange={(event) => setPlacement({ ...placement, title: event.target.value })} /></label>
+        <label>整理后的内容<textarea value={placement.content} onChange={(event) => setPlacement({ ...placement, content: event.target.value })} /></label>
+        <p>AI理解：{placement.understanding}</p>
+        <footer><button onClick={() => setPlacement(null)}>重新说</button><button className="primary" disabled={busy || !placement.title.trim() || !placement.content.trim()} onClick={savePlacement}>确认归位</button></footer>
+      </section>}
+      {notice && <p className="idea-inbox-notice">{notice}</p>}
+    </section>
+  );
+}
+
+function CreationTimeline({ project, onNavigate }: { project: Project; onNavigate: (module: (typeof stages)[number][0]) => void }) {
+  const [events, setEvents] = useState<CreationEvent[]>([]);
+  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [filter, setFilter] = useState("focus");
+  const [loading, setLoading] = useState(true);
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [eventRows, artifactRows] = await Promise.all([
+        invoke<CreationEvent[]>("list_creation_events", { projectId: project.id, limit: 300 }),
+        invoke<Artifact[]>("list_artifacts", { projectId: project.id, kind: null }),
+      ]);
+      setEvents(eventRows);
+      setArtifacts(artifactRows);
+    } finally {
+      setLoading(false);
+    }
+  }, [project.id]);
+  useEffect(() => { void reload(); }, [reload]);
+  const keyTypes = new Set(["creative_review", "review_decision", "branch_saved", "branch_adopted", "project_created", "setting_confirmed", "setting_status_changed", "outline_updated", "outline_confirmed", "chapter_finalized", "starter_pack_adopted", "idea_placed", "storyline_updated", "artifact_confirmed", "artifact_trashed"]);
+  const matchingEvents = events.filter((event) => {
+    if (filter === "all") return true;
+    if (filter === "focus") return keyTypes.has(event.eventType) || ["unresolved", "provisional"].includes(event.status) && event.eventType === "idea_placed";
+    if (filter === "pending") return ["unresolved", "provisional"].includes(event.status);
+    return creationEventArea(event) === filter;
+  });
+  const visible = filter === "focus" ? matchingEvents.slice(0, 18) : matchingEvents;
+  const lastKey = events.find((event) => keyTypes.has(event.eventType));
+  const currentPhase = events.some((event) => event.eventType === "chapter_finalized") ? "写作与维护" : events.some((event) => ["outline_confirmed", "outline_updated", "starter_pack_adopted"].includes(event.eventType)) ? "搭建故事骨架" : project.stage === "inspiration" ? "发现故事" : "搭建人物与设定";
+  const latestBySource = new Map<string, CreationEvent>();
+  for (const event of events) if (event.sourceId && !latestBySource.has(event.sourceId)) latestBySource.set(event.sourceId, event);
+  const unresolvedCount = [...latestBySource.values()].filter((event) => ["unresolved", "provisional"].includes(event.status) && event.eventType !== "artifact_created").length;
+  return (
+    <section className="creation-timeline-page">
+      <header>
+        <div><p className="eyebrow">{project.title} · 创作演化记录</p><h1>创作时间线</h1><span>这里只串联关键决定、变化与定稿事实；完整内容收在每条记录的详情里。</span></div>
+        <button onClick={() => onNavigate("interview")}>返回创作</button>
+      </header>
+      <section className="timeline-current-state">
+        <div><span>当前创作阶段</span><b>{currentPhase}</b><p>{lastKey ? `最近变化：${lastKey.title}` : "故事刚刚建立，可以从任何已经想到的地方开始。"}</p></div>
+        <div><span>还需要以后决定</span><b>{unresolvedCount} 项</b><p>暂定内容不会自动变成正式设定。</p></div>
+        <nav><button onClick={() => onNavigate("setting")}>看设定</button><button onClick={() => onNavigate("outline")}>看大纲</button><button onClick={() => onNavigate("drafting")}>去写正文</button></nav>
+      </section>
+      <IdeaInbox project={project} artifacts={artifacts} onSaved={() => void reload()} />
+      <CreativeMaintenance key={project.id} projectId={project.id} />
+      <section className="timeline-board">
+        <header><div><b>故事是怎样一步步变成现在的</b><span>默认只显示近期关键变化；旧方案仍可在“全部记录”里追溯。</span></div></header>
+        <nav className="timeline-filters">
+          {[ ["focus", "现在最重要"], ["all", "全部记录"], ["setting", "设定"], ["character", "人物"], ["outline", "大纲"], ["drafting", "正文"], ["pending", "以后再想"] ].map(([value, label]) => <button className={filter === value ? "active" : ""} onClick={() => setFilter(value)} key={value}>{label}</button>)}
+        </nav>
+        {loading ? <div className="timeline-empty">正在整理创作变化……</div> : visible.length ? <div className="timeline-list">{visible.map((event) => (
+          <article className={`timeline-event event-${creationEventArea(event)}`} key={event.id}>
+            <i />
+            <div>
+              <header><span>{creationEventLabels[event.eventType] || "创作变化"}</span><time>{new Date(event.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></header>
+              <h3>{event.title}</h3>
+              {event.summary && <p>{compactEventSummary(event.summary)}</p>}
+              <footer><b>{event.status === "confirmed" || event.status === "final" ? "当前有效" : ["trashed", "rejected", "deprecated"].includes(event.status) ? "历史记录" : "以后再想"}</b>{event.summary && <details><summary>查看完整记录</summary><pre>{event.summary}</pre></details>}</footer>
+            </div>
+          </article>
+        ))}</div> : <div className="timeline-empty">这个筛选下还没有记录。</div>}
+      </section>
+    </section>
+  );
+}
+
 function StudioView({
   studio,
   turn,
@@ -735,6 +1111,7 @@ function StudioView({
   onMemoryStatus,
   onRebuildMemory,
   onFinishInterview,
+  onRefresh,
 }: {
   studio: Studio;
   turn: Turn | null;
@@ -749,12 +1126,17 @@ function StudioView({
   onMemoryStatus: (id: string, status: string) => void;
   onRebuildMemory: () => Promise<number>;
   onFinishInterview: () => Promise<void>;
+  onRefresh: () => Promise<void>;
 }) {
   const [text, setText] = useState("");
   const [module, setModule] = useState<(typeof stages)[number][0]>("interview");
   const [rebuilding, setRebuilding] = useState(false);
   const [memoryNotice, setMemoryNotice] = useState("");
   const [finishing, setFinishing] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [cowriteOpen, setCowriteOpen] = useState(true);
+  const [preparationOpen,setPreparationOpen]=useState(false);
+  const [preparationStart,setPreparationStart]=useState<PreparationArea>("book");
   const [routeArtifacts, setRouteArtifacts] = useState<Artifact[]>([]);
   const [deferredFocuses, setDeferredFocuses] = useState<string[]>([]);
   const [guidanceIndex, setGuidanceIndex] = useState(0);
@@ -765,7 +1147,7 @@ function StudioView({
     })
       .then(setRouteArtifacts)
       .catch(() => setRouteArtifacts([]));
-  }, [studio.project.id, module]);
+  }, [studio.project.id, module, cowriteOpen]);
   useEffect(() => {
     invoke<GuidancePreferences>("get_guidance_preferences", {
       projectId: studio.project.id,
@@ -937,12 +1319,15 @@ function StudioView({
       setText("");
     }
   };
+  if(preparationOpen)return <PreparationDesk project={studio.project} initialArea={preparationStart} onWrite={()=>{setPreparationOpen(false);setCowriteOpen(true);void onRefresh();}} onLegacy={()=>{setPreparationOpen(false);setCowriteOpen(false);void onRefresh();}}/>;
+  if (cowriteOpen) return <CoWriting key={studio.project.id} projectId={studio.project.id} title={studio.project.title} onPreparation={()=>{setPreparationStart('book');setPreparationOpen(true);}} onExit={() => {setCowriteOpen(false);void onRefresh();}} onMaterials={(target) => {if(['setting','character','outline','timeline'].includes(target)){setPreparationStart(target==='character'?'character':target==='setting'?'world':target==='timeline'?'continuity':'book');setPreparationOpen(true);}else{setCowriteOpen(false);setModule(target as (typeof stages)[number][0]);}void onRefresh();}} />;
   return (
     <main className="studio">
       <aside className="stage-rail">
         <button className="back" onClick={onBack}>
           ← 所有故事
         </button>
+        <button className="cowrite-entry" onClick={() => setCowriteOpen(true)}><b>进入共创 · 试用</b><small>说出想法，让AI帮你写出来</small></button>
         <div className="progress">
           <span>自适应创作路线</span>
           <b>不是固定八步</b>
@@ -953,9 +1338,11 @@ function StudioView({
           lastCompleted={lastCompleted}
           laterItems={laterItems}
           deferredCount={deferredFocuses.length}
-          onStart={() =>
-            currentGuidance && setModule(currentGuidance.module)
-          }
+          onStart={() => {
+            if (!currentGuidance) return;
+            setTimelineOpen(false);
+            setModule(currentGuidance.module);
+          }}
           onChange={() =>
             setGuidanceIndex((current) =>
               guidanceOptions.length ? current + 1 : current,
@@ -964,13 +1351,17 @@ function StudioView({
           onDefer={() => void deferCurrentGuidance()}
           onRestore={() => void restoreGuidance()}
         />
+        <button className={timelineOpen ? "project-timeline-entry active" : "project-timeline-entry"} onClick={() => setTimelineOpen(true)}>
+          <i>迹</i>
+          <span><b>创作时间线</b><small>看清关键变化与待决定内容</small></span>
+        </button>
         {stages.map(([id, glyph, label], index) => {
           const previousPhase = index ? stagePhases[stages[index - 1][0]] : "";
           const recommendedIndex = stages.findIndex(
             (stage) => stage[0] === adaptiveRoute.recommended,
           );
           const status =
-            module === id
+            !timelineOpen && module === id
               ? "当前"
               : adaptiveRoute.recommended === id
                 ? "建议"
@@ -983,8 +1374,8 @@ function StudioView({
                 <span className="stage-phase">{stagePhases[id]}</span>
               )}
               <button
-                className={`${module === id ? "stage active" : "stage"} ${adaptiveRoute.recommended === id ? "recommended" : ""}`}
-                onClick={() => setModule(id)}
+                className={`${!timelineOpen && module === id ? "stage active" : "stage"} ${adaptiveRoute.recommended === id ? "recommended" : ""}`}
+                onClick={() => { setTimelineOpen(false); setModule(id); }}
               >
                 <i>{glyph}</i>
                 {label}
@@ -999,7 +1390,9 @@ function StudioView({
           <p>只有你明确确认的内容，才会约束后续正文。</p>
         </div>
       </aside>
-      {module === "interview" ? (
+      {timelineOpen ? (
+        <CreationTimeline project={studio.project} onNavigate={(target) => { setModule(target); setTimelineOpen(false); }} />
+      ) : module === "interview" ? (
         <>
           <section className="dialogue">
             <header>
@@ -1009,6 +1402,7 @@ function StudioView({
                 <h1>{studio.project.title}</h1>
               </div>
             </header>
+            <TimelinePeek projectId={studio.project.id} scope="interview" />
             {!turn && (
               <article className="ai-message">
                 <i>AI</i>
@@ -1331,6 +1725,8 @@ function StudioView({
           onDeferGuidance={() => void deferCurrentGuidance()}
           onRestoreGuidance={() => void restoreGuidance()}
         />
+      ) : module === "outline" ? (
+        <OutlineWorkspace project={studio.project} />
       ) : (
         <ArtifactWorkspace project={studio.project} module={module} />
       )}
@@ -1338,7 +1734,30 @@ function StudioView({
   );
 }
 
+export type PreparationArea='book'|'premise'|'ending'|'world'|'character'|'arrangements'|'continuity';
+const preparationAreas:[PreparationArea,string][]=[['book','全书走向'],['premise','故事核心'],['ending','结局方向'],['world','世界与规则'],['character','人物与关系'],['arrangements','各卷、各章的安排'],['continuity','伏笔与时间线']];
+export function PreparationDesk({project,initialArea='book',onWrite,onLegacy}:{project:Project;initialArea?:PreparationArea;onWrite:()=>void;onLegacy:()=>void}){
+  return <PreparationRoom project={project} initialArea={initialArea} onWrite={onWrite} onLegacy={onLegacy}/>;
+}
+
+export function DetailedPreparationDesk({project,initialArea='book',onWrite,onLegacy}:{project:Project;initialArea?:PreparationArea;onWrite:()=>void;onLegacy:()=>void}){
+  const [area,setArea]=useState<PreparationArea>(initialArea);
+  const [visited,setVisited]=useState<PreparationArea[]>([initialArea]);
+  const [working,setWorking]=useState(false);
+  const [legacyContinuity,setLegacyContinuity]=useState<Artifact[]>([]);
+  const [historyOpen,setHistoryOpen]=useState(false);
+  useEffect(()=>{invoke<Artifact[]>('list_artifacts',{projectId:project.id,kind:'continuity'}).then(setLegacyContinuity).catch(()=>{});},[project.id]);
+  function choose(next:PreparationArea){if(working)return;setArea(next);setVisited(v=>v.includes(next)?v:[...v,next]);window.scrollTo({top:0});}
+  const noAction=()=>{};
+  return <main className="story-preparation"><header className="preparation-top"><div><h1>{project.title}</h1><p>选哪一项，就接着聊哪一项。不必全部完成，随时可以写正文。</p></div><nav className="desk-switch" aria-label="创作空间"><button disabled={working} onClick={onWrite}>写正文</button><button aria-current="page">故事准备</button></nav></header><div className="preparation-layout"><aside className="preparation-nav" aria-label="故事准备分类">{preparationAreas.map(([id,label])=><button key={id} disabled={working} aria-current={id===area?'page':undefined} onClick={()=>choose(id)}>{label}</button>)}<small>讨论和候选不等于正式设定。查看整理结果后，由你确认保存。</small><button disabled={working} onClick={onLegacy}>旧访谈与完整工作区</button></aside><div className="preparation-content" inert={working}>{visited.map(id=><div className="preparation-panel" key={id} hidden={area!==id}>
+    {id==='book'||id==='arrangements'?<OutlineWorkspace project={project} preparation={id} active={area===id} onBusy={setWorking}/>:<>
+    {id==='continuity'&&<details className="preparation-existing" open={historyOpen} onToggle={e=>setHistoryOpen(e.currentTarget.open)}><summary>原有伏笔与时间线资料 · {legacyContinuity.length} 份（保留原状态）</summary>{legacyContinuity.map(a=><details key={a.id}><summary>{a.title} · {a.status==='confirmed'?'已确认':'历史资料，需核对'}</summary><pre>{a.content}</pre></details>)}{!legacyContinuity.length&&<p>还没有旧资料，可以从一个想记住的线索开始。</p>}</details>}
+    <SettingDialogueWorkspace project={project} module={id==='character'?'character':'setting'} preparation={id} active={area===id} onBusy={setWorking} guidance={null} lastCompleted="" laterItems={[]} deferredCount={0} onNavigate={noAction} onChangeGuidance={noAction} onDeferGuidance={noAction} onRestoreGuidance={noAction}/></>}
+  </div>)}</div></div></main>;
+}
+
 const settingSections = [
+  {id:"continuity",glyph:"线",label:"伏笔与时间线",description:"线索、先后关系与已经发生的事实；不强迫提前安排回收章节",prompt:"你想先记住哪个线索，或理清哪两件事的先后关系？没有想好回收方式也没关系。",questions:[]},
   {
     id: "premise",
     glyph: "承",
@@ -1491,11 +1910,11 @@ function CharacterDossierOverview({
       groups.set(name, [...(groups.get(name) || []), item]);
       return groups;
     }, new Map<string, MemoryItem[]>());
-  const knownNames = new Set(profiles.map((profile) => profile.name));
+  const knownNames = new Set(profiles.flatMap((profile) => [profile.name,...(profile.aliases||[])]));
   const dossiers: Array<[string, MemoryItem[], CharacterProfile | undefined]> = [
     ...profiles.map(
       (profile) =>
-        [profile.name, factGroups.get(profile.name) || [], profile] as [
+        [profile.name, [...new Set([profile.name,...(profile.aliases||[])])].flatMap(name=>factGroups.get(name)||[]), profile] as [
           string,
           MemoryItem[],
           CharacterProfile,
@@ -1900,7 +2319,13 @@ function SettingDialogueWorkspace({
   onChangeGuidance,
   onDeferGuidance,
   onRestoreGuidance,
+  preparation,
+  onBusy,
+  active=true,
 }: {
+  active?:boolean;
+  preparation?:PreparationArea;
+  onBusy?:(busy:boolean)=>void;
   module: "setting" | "character";
   project: Project;
   guidance: CreativeGuidance | null;
@@ -1913,19 +2338,20 @@ function SettingDialogueWorkspace({
   onRestoreGuidance: () => void;
 }) {
   const [workspaceMode, setWorkspaceMode] = useState<"overview" | "dialogue">(
-    "overview",
+    preparation ? "dialogue" : "overview",
   );
   const [overviewItems, setOverviewItems] = useState<MemoryItem[]>([]);
   const [profiles, setProfiles] = useState<CharacterProfile[]>([]);
   const [newCharacterName, setNewCharacterName] = useState("");
+  const [namingOpen,setNamingOpen]=useState(false);
   const [newCharacterRole, setNewCharacterRole] =
     useState<CharacterProfile["role"]>("character");
   const [section, setSection] = useState<string>(
-    module === "character" ? "" : "premise",
+    module === "character" ? "" : preparation==='world'?'world':preparation==='continuity'?'continuity':preparation==='ending'?'ending':"premise",
   );
   const [session, setSession] = useState<SettingSession | null>(null);
-  const [text, setText] = useState("");
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [text, setText] = useDiscussionInput<string>(`${project.id}-setting-${section}-text`, "");
+  const [answers, setAnswers] = useDiscussionInput<Record<string,string>>(`${project.id}-setting-${section}-answers`, {});
   const [draftEdits, setDraftEdits] = useState<
     Record<string, { title: string; content: string }>
   >({});
@@ -1938,6 +2364,7 @@ function SettingDialogueWorkspace({
   const [workingQuestion, setWorkingQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
+  useEffect(()=>{if(active)onBusy?.(busy||!!workingQuestion);},[busy,workingQuestion,onBusy,active]);
   const [notice, setNotice] = useState("");
   const sessionRequest = useRef(0);
   const selectedProfileId = section.startsWith("character_profile__")
@@ -1988,9 +2415,9 @@ function SettingDialogueWorkspace({
   );
 
   useEffect(() => {
-    if (!section) return;
+    if (!section||!active) return;
     refresh(section).catch((reason) => setNotice(String(reason)));
-  }, [refresh, section]);
+  }, [refresh, section,active]);
 
   const refreshProfiles = useCallback(async () => {
     if (module !== "character") return [];
@@ -2017,6 +2444,7 @@ function SettingDialogueWorkspace({
   }, [refreshOverview]);
 
   function selectSection(selected: string) {
+    if(busy||workingQuestion)return;
     if (selected === section) {
       setLoadingSession(true);
       void refresh(selected).catch((reason) => setNotice(String(reason)));
@@ -2025,8 +2453,6 @@ function SettingDialogueWorkspace({
     sessionRequest.current += 1;
     setSession(null);
     setLoadingSession(true);
-    setText("");
-    setAnswers({});
     setDraftEdits({});
     setCandidateFeedback({});
     setCandidateEdits({});
@@ -2310,9 +2736,9 @@ function SettingDialogueWorkspace({
   const activeQuestions = questions.filter((question) =>
     ["open", "pending_confirmation"].includes(question.status),
   );
-  const closedQuestions = questions.filter((question) =>
+  const closedQuestions = distinctDeferredQuestions(questions.filter((question) =>
     ["resolved", "deferred", "later"].includes(question.status),
-  );
+  ));
   const percent = session
     ? Math.min(100, (session.roundCount / session.roundLimit) * 100)
     : 0;
@@ -2321,19 +2747,20 @@ function SettingDialogueWorkspace({
     Object.values(answers).some((value) => value.trim());
   return (
     <section className="setting-dialogue-workspace">
+      {namingOpen&&<CharacterNaming projectId={project.id} initialCharacterId={selectedProfileId} onClose={()=>setNamingOpen(false)} onSaved={async()=>{await refreshProfiles();await refreshOverview();await refresh();}}/>}
       <header>
         <div>
           <p className="eyebrow">
             {project.title} · {module === "character" ? "人物共创与确认" : "当前设定唯一入口"}
           </p>
-          <h1>{module === "character" ? "人物与关系" : "故事设定"}</h1>
+          <h1>{preparation?preparationAreas.find(a=>a[0]===preparation)?.[1]:module === "character" ? "人物与关系" : "故事设定"}</h1>
           <span>
             {module === "character"
               ? "从一个人物、爽点或关系开始；AI负责引导和整理，只有你确认的内容才进入正式档案。"
               : "默认只看当前有效版本；旧方案仍可追溯，但不会参与正文生成。"}
           </span>
         </div>
-        <div className="setting-workspace-switch">
+        <div className="setting-workspace-switch" style={preparation?{display:'none'}:undefined}>
           <button
             className={workspaceMode === "overview" ? "active" : ""}
             onClick={() => setWorkspaceMode("overview")}
@@ -2348,6 +2775,7 @@ function SettingDialogueWorkspace({
           </button>
         </div>
       </header>
+      {!preparation&&<TimelinePeek projectId={project.id} scope={module} />}
       {workspaceMode === "overview" ? (
         <SettingOverview
           items={overviewItems}
@@ -2382,6 +2810,7 @@ function SettingDialogueWorkspace({
       <div className="setting-dialogue-layout">
         <aside className="setting-section-nav">
           <strong>{module === "character" ? "选择人物" : "设定分区"}</strong>
+          {module === "character"&&<button disabled={busy||loadingSession} onClick={()=>setNamingOpen(true)}>人物取名 / 确认称呼</button>}
           {module === "character" ? (
             <>
               {profiles.map((profile) => (
@@ -2435,7 +2864,7 @@ function SettingDialogueWorkspace({
               </div>
             </>
           ) : (
-            settingSections.map((item) => (
+            settingSections.filter(item=>!preparation||preparation==='world'?["world","rules"].includes(item.id)||!preparation:item.id===preparation).map((item) => (
               <button
                 className={section === item.id ? "active" : ""}
                 onClick={() => selectSection(item.id)}
@@ -2718,16 +3147,16 @@ function SettingDialogueWorkspace({
                         >
                           <i>✓</i>
                           <div>
-                            <span>等待你的确认</span>
+                            <span>{question.question.startsWith("这个问题以前回答过") ? "发现相似的历史回答" : "等待你的确认"}</span>
                             <h3>{question.question}</h3>
                             <blockquote>
-                              <b>你的原回答</b>
+                              <b>{question.question.startsWith("这个问题以前回答过") ? "过去回答" : "你的原回答"}</b>
                               <p>{question.authorAnswer}</p>
                             </blockquote>
                             <blockquote className="ai-understanding">
-                              <b>AI 的理解</b>
+                              <b>{question.question.startsWith("这个问题以前回答过") ? "处理方式" : "AI 的理解"}</b>
                               <p>
-                                {question.aiUnderstanding ||
+                                {question.question.startsWith("这个问题以前回答过") ? question.reason : question.aiUnderstanding ||
                                   "正在等待AI整理本次回答"}
                               </p>
                             </blockquote>
@@ -2737,14 +3166,14 @@ function SettingDialogueWorkspace({
                                   questionAction(question, "confirm")
                                 }
                               >
-                                理解正确
+                                {question.question.startsWith("这个问题以前回答过") ? "继续沿用" : "理解正确"}
                               </button>
                               <button
                                 onClick={() =>
                                   questionAction(question, "clarify")
                                 }
                               >
-                                理解有偏差，继续修改
+                                {question.question.startsWith("这个问题以前回答过") ? "修改旧答案" : "理解有偏差，继续修改"}
                               </button>
                             </footer>
                           </div>
@@ -2973,6 +3402,7 @@ function SettingDialogueWorkspace({
               </span>
             </div>
           ) : null}
+          {!!session?.proseRecords?.length&&<section className="setting-memory-list"><h3>从已采用正文补充的资料</h3><small>随使用版本沿用，不覆盖正式设定。来源可在共创页面“本章新增资料”核对。</small>{session.proseRecords.map(record=><article key={record.id}><h4>{record.title}</h4><p style={{whiteSpace:"pre-wrap"}}>{record.content}</p></article>)}</section>}
           <div className="setting-memory-list">
             {session?.memoryItems.some((item) =>
               ["confirmed", "provisional", "unresolved"].includes(
@@ -3077,7 +3507,7 @@ const moduleConfig: Record<
   },
   drafting: {
     title: "正文写作",
-    description: "按章节和场景写作，保留初稿、修订稿和作者确认稿。",
+    description: "按章节和场景写作，保留初稿、修订稿和本章定稿。",
     kind: "chapter",
     newTitle: "第 1 章",
     placeholder:
@@ -3171,14 +3601,39 @@ function readArtifactMeta(artifact: Artifact | null) {
 const outlineNodeLabels: Record<string, string> = {
   book: "全书骨架",
   volume: "分卷",
+  phase: "剧情阶段",
   storyline: "故事线",
   chapter: "章节",
   scene: "场景",
 };
 
+const outlineDefaultTitles: Record<string, string> = {
+  book: "全书骨架",
+  volume: "第一卷大纲",
+  phase: "新剧情阶段",
+  storyline: "故事线",
+  chapter: "章节大纲",
+  scene: "场景节拍",
+};
+
+const outlineParentTypes: Record<string, string[]> = {
+  book: [],
+  volume: ["book"],
+  phase: ["volume"],
+  storyline: ["book", "volume", "phase"],
+  chapter: ["volume", "phase"],
+  scene: ["chapter"],
+};
+
+function legalOutlineParents(nodeType: string, items: Artifact[], currentId = "") {
+  const allowed = outlineParentTypes[nodeType] || [];
+  return items.filter((item) => item.id !== currentId && allowed.includes(readArtifactMeta(item).nodeType));
+}
+
 function outlineNodeFromTitle(title: string) {
   if (title.includes("全书")) return "book";
   if (title.includes("卷")) return "volume";
+  if (title.includes("阶段")) return "phase";
   if (title.includes("章")) return "chapter";
   if (title.includes("场景") || title.includes("节拍")) return "scene";
   return "storyline";
@@ -3205,7 +3660,798 @@ function orderOutlineItems(items: Artifact[]) {
   return ordered;
 }
 
-function ArtifactWorkspace({
+function OutlineWorkspace({ project,preparation,onBusy,active=true }: { project: Project;preparation?:"book"|"arrangements";onBusy?:(busy:boolean)=>void;active?:boolean }) {
+  const safeOutline=useSafeEditor(project.id,'outline');
+  const initialized=useRef(false);
+  const inScope=useCallback((item:Artifact)=>!preparation||(preparation==='book'?readArtifactMeta(item).nodeType==='book':readArtifactMeta(item).nodeType!=='book'),[preparation]);
+  const [items, setItems] = useState<Artifact[]>([]);
+  const [storylines, setStorylines] = useState<Artifact[]>([]);
+  const [projectArtifacts, setProjectArtifacts] = useState<Artifact[]>([]);
+  const [outlineItems, setOutlineItems] = useState<Artifact[]>([]);
+  const [trashedItems, setTrashedItems] = useState<Artifact[]>([]);
+  const [profiles, setProfiles] = useState<CharacterProfile[]>([]);
+  const {current,setCurrent}=safeOutline;
+  const [session, setSession] = useState<OutlineSession | null>(null);
+  const [tab, setTab] = useState<"dialogue" | "draft">("dialogue");
+  const [answers, setAnswers] = useDiscussionInput<Record<string,string>>(`${project.id}-outline-${current?.id||"none"}-answers`, {});
+  const [text, setText] = useDiscussionInput<string>(`${project.id}-outline-${current?.id||"none"}-text`, "");
+  const [candidateFeedback, setCandidateFeedback] = useState<Record<string, string>>({});
+  const [candidateEdits, setCandidateEdits] = useState<Record<string, string>>({});
+  const [changeEdits, setChangeEdits] = useState<Record<string, { title: string; content: string }>>({});
+  const [selectedChanges, setSelectedChanges] = useState<Record<string, boolean>>({});
+  const [workingQuestion, setWorkingQuestion] = useState("");
+  const [trashConfirm, setTrashConfirm] = useState(false);
+  const [newNode, setNewNode] = useState<NewOutlineDraft | null>(null);
+  const [starter, setStarter] = useState<OutlineStarter | null>(null);
+  const [starterSeed, setStarterSeed] = useState("");
+  const [starterVariation, setStarterVariation] = useState("");
+  const [starterSelected, setStarterSelected] = useState<Record<number, boolean>>({});
+  const [starterPackOpen, setStarterPackOpen] = useState(false);
+  const [starterPack, setStarterPack] = useState<StoryStarterPack | null>(null);
+  const [starterPackSeed, setStarterPackSeed] = useState("");
+  const [starterPackVariation, setStarterPackVariation] = useState("");
+  const [repairOpen, setRepairOpen] = useState(false);
+  const [storylineBoardOpen, setStorylineBoardOpen] = useState(false);
+  const [beatDraft, setBeatDraft] = useState<StorylineBeat>({ id: "", positionId: "", beatType: "progress", planStatus: "planned", summary: "" });
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState("");
+  const sessionRequest = useRef(0);
+  useEffect(()=>{if(active)onBusy?.(busy||!!workingQuestion);},[busy,workingQuestion,onBusy,active]);
+
+  const refreshItems = useCallback(async (selectId?: string) => {
+    const every = await invoke<Artifact[]>("list_artifacts", {
+      projectId: project.id,
+      kind: null,
+    });
+    setProjectArtifacts(every);
+    const outlines = every.filter((item) => item.kind === "outline");
+    const active = outlines.filter((item) => item.status !== "trashed");
+    const rows = orderOutlineItems(active.filter((item) => readArtifactMeta(item).nodeType !== "storyline"));
+    setOutlineItems(outlines);
+    setTrashedItems(outlines.filter((item) => item.status === "trashed"));
+    setStorylines(active.filter((item) => readArtifactMeta(item).nodeType === "storyline"));
+    setItems(rows);
+    if (selectId) setCurrent(active.find((item) => item.id === selectId) || null);
+    return rows;
+  }, [project.id]);
+
+  const refreshSession = useCallback(async (artifactId: string) => {
+    const request = ++sessionRequest.current;
+    setLoading(true);
+    try {
+      const data = await invoke<OutlineSession>("load_outline_session", {
+        projectId: project.id,
+        artifactId,
+      });
+      if (request === sessionRequest.current) setSession(data);
+      return data;
+    } finally {
+      if (request === sessionRequest.current) setLoading(false);
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    if(!active)return;
+    refreshItems().then(rows=>{if(preparation&&!initialized.current){initialized.current=true;setCurrent(rows.find(inScope)||null);}}).catch((reason) => setNotice(String(reason)));
+    invoke<CharacterProfile[]>("list_character_profiles", { projectId: project.id })
+      .then(setProfiles)
+      .catch(() => setProfiles([]));
+  }, [project.id, refreshItems,active,preparation,inScope,setCurrent]);
+
+  useEffect(() => {
+    if (!current?.id) {
+      setSession(null);
+      return;
+    }
+    setSelectedChanges({});
+    setChangeEdits({});
+    setTrashConfirm(false);
+    setStarter(null);
+    setStarterSeed("");
+    setStarterVariation("");
+    setStarterSelected({});
+    refreshSession(current.id).catch((reason) => setNotice(String(reason)));
+  }, [current?.id, refreshSession]);
+
+
+  function defaultParent(nodeType: string) {
+    if (current && legalOutlineParents(nodeType, [...items, ...storylines]).some((item) => item.id === current.id)) return current.id;
+    return legalOutlineParents(nodeType, items)[0]?.id || "";
+  }
+
+  function openNewNode(nodeType = preparation==='arrangements'?"volume":"book") {
+    setNewNode({ nodeType, title: outlineDefaultTitles[nodeType], parentId: defaultParent(nodeType), startMode: "guided", seed: "" });
+  }
+
+  function blank(draft: NewOutlineDraft): Artifact {
+    return {
+      id: "",
+      projectId: project.id,
+      kind: "outline",
+      title: draft.title.trim() || outlineDefaultTitles[draft.nodeType],
+      content: "",
+      status: "provisional",
+      metadataJson: JSON.stringify({ nodeType: draft.nodeType, parentId: draft.parentId, characterIds: [], storylineIds: [] }),
+      updatedAt: "",
+    };
+  }
+
+  async function createNode() {
+    if (!newNode) return;
+    const proposed = blank(newNode);
+    const proposedMeta = readArtifactMeta(proposed);
+    const duplicate = [...items, ...storylines].find((item) => {
+      const meta = readArtifactMeta(item);
+      return item.title === proposed.title && !item.content.trim() && meta.nodeType === proposedMeta.nodeType && (meta.parentId || "") === (proposedMeta.parentId || "");
+    });
+    if (duplicate) {
+      setCurrent(duplicate);
+      setTab("dialogue");
+      setNewNode(null);
+      setNotice(`已经有一个尚未填写的“${proposed.title}”，已为你打开，不再重复创建`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await invoke<Artifact>("save_artifact", { artifact: proposed });
+      await refreshItems(saved.id);
+      const mode = newNode.startMode;
+      const seed = newNode.seed;
+      setNewNode(null);
+      setTab(mode === "blank" ? "draft" : "dialogue");
+      setNotice(`已建立“${saved.title}”；只处理${outlineNodeLabels[newNode.nodeType]}这一层，不会越级填满后面的细节`);
+      if (mode === "ai") await generateStarter(saved, seed);
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateStarter(target = current, seed = starterSeed, variation = starterVariation) {
+    if (!target?.id) return;
+    setBusy(true);
+    setNotice("AI正在读取已确认设定、人物档案和相关上级结构……");
+    try {
+      const value = await invoke<OutlineStarter>("generate_outline_starter", {
+        projectId: project.id,
+        artifactId: target.id,
+        seed,
+        variation,
+      });
+      const safeValue: OutlineStarter = { ...value, basis: Array.isArray(value.basis) ? value.basis : [], assumptions: Array.isArray(value.assumptions) ? value.assumptions : [], decisions: Array.isArray(value.decisions) ? value.decisions : [], sections: Array.isArray(value.sections) ? value.sections : [], draft: typeof value.draft === "string" ? value.draft : "", summary: typeof value.summary === "string" ? value.summary : "AI已生成草案，请审阅后采用。" };
+      setStarter(safeValue);
+      setStarterSelected(Object.fromEntries(safeValue.sections.map((_, index) => [index, true])));
+      setStarterVariation("");
+      setTab("dialogue");
+      setNotice(`${value.provider || "AI"} · 已生成一份仅限当前层级的起始草案；查看后再决定是否采用`);
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateStarterPack() {
+    setBusy(true);
+    setNotice("AI正在把全书方向、第一阶段、故事线、第一章和开场串成一条示范链……");
+    try {
+      const value = await invoke<StoryStarterPack>("generate_story_starter_pack", {
+        projectId: project.id,
+        seed: starterPackSeed,
+        variation: starterPackVariation,
+      });
+      const fallbackNode = (key: keyof Pick<StoryStarterPack, "book" | "volume" | "phase" | "storyline" | "chapter" | "scene">, title: string) => {
+        const node = value[key];
+        return typeof node === "object" && node ? { title: node.title || title, content: node.content || "等待作者补充。", stageGoal: node.stageGoal || "", exitCondition: node.exitCondition || "" } : { title, content: "等待作者补充。", stageGoal: "", exitCondition: "" };
+      };
+      setStarterPack({
+        ...value,
+        summary: value.summary || "AI已经生成一条可以整体批评和修改的起步示范链。",
+        basis: Array.isArray(value.basis) ? value.basis : [],
+        assumptions: Array.isArray(value.assumptions) ? value.assumptions : [],
+        decisions: Array.isArray(value.decisions) ? value.decisions : [],
+        book: fallbackNode("book", "全书骨架 · AI示范"),
+        volume: fallbackNode("volume", "第一卷 · AI示范"),
+        phase: fallbackNode("phase", "第一阶段 · AI示范"),
+        storyline: fallbackNode("storyline", "核心故事线 · AI示范"),
+        chapter: fallbackNode("chapter", "第1章 · AI示范"),
+        scene: fallbackNode("scene", "开场场景 · AI示范"),
+      });
+      setStarterPackVariation("");
+      setNotice(`${value.provider || "AI"} · ${value.model || "当前大纲模型"} · 示范链已生成，尚未写入大纲`);
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateStarterPackNode(key: "book" | "volume" | "phase" | "storyline" | "chapter" | "scene", patch: Partial<StoryStarterPack[typeof key]>) {
+    setStarterPack((value) => value ? { ...value, [key]: { ...value[key], ...patch } } : value);
+  }
+
+  async function adoptStarterPack() {
+    if (!starterPack) return;
+    setBusy(true);
+    try {
+      const saved = await invoke<Artifact[]>("adopt_story_starter_pack", { projectId: project.id, pack: starterPack });
+      const latestBook = saved.find((item) => readArtifactMeta(item).starterPack && readArtifactMeta(item).nodeType === "book");
+      await refreshItems(latestBook?.id);
+      setStarterPack(null);
+      setStarterPackOpen(false);
+      setStarterPackSeed("");
+      setStarterPackVariation("");
+      setTab("dialogue");
+      setNotice("整条示范链已放入工作区，全部仍是“工作中”；不会覆盖已有大纲，也不会直接约束正文。");
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function adoptStarter(all: boolean) {
+    if (!current || !starter) return;
+    const content = all
+      ? starter.draft
+      : starter.sections.filter((_, index) => starterSelected[index]).map((section) => `## ${section.title}\n\n${section.content}`).join("\n\n");
+    if (!content.trim()) {
+      setNotice("请先勾选至少一段再采纳");
+      return;
+    }
+    const meta = readArtifactMeta(current);
+    setCurrent(value=>value?{ ...value, content: value.content.trim() ? `${value.content.trim()}\n\n${content}` : content, metadataJson: JSON.stringify({ ...meta, ...(meta.nodeType === "phase" ? { stageGoal: starter.stageGoal || meta.stageGoal || "", exitCondition: starter.exitCondition || meta.exitCondition || "" } : {}) }) }:value);
+    setStarter(null);
+    setTab("draft");
+    setNotice(all ? "完整起始草案已进入工作稿，仍是暂定内容，可以继续修改" : "选中的部分已进入工作稿，其他部分没有保存");
+  }
+
+  function updateMetadata(patch: Record<string, unknown>) {
+    setCurrent((value) => value ? { ...value, metadataJson: JSON.stringify({ ...readArtifactMeta(value), ...patch }) } : value);
+  }
+
+  async function runTurn(extra = "") {
+    if (!current?.id || !session || session.status !== "active") return;
+    const submittedAnswers = session.questions
+      .filter((question) => question.status === "open" && answers[question.id]?.trim())
+      .map((question) => ({ questionId: question.id, answer: answers[question.id].trim() }));
+    const content = extra || text.trim();
+    if (!submittedAnswers.length && !content) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const data = await invoke<OutlineSession>("generate_outline_turn", {
+        projectId: project.id,
+        artifactId: current.id,
+        answers: submittedAnswers,
+        content,
+      });
+      setSession(data);
+      setAnswers({});
+      setText("");
+      setSelectedChanges(Object.fromEntries(data.changes.filter((change) => change.status === "pending").map((change) => [change.id, true])));
+      setNotice(data.status === "review" ? data.stopReason : `${data.lastTurn?.provider || "AI"} · 已记录本轮变化`);
+    } catch (reason) {
+      setNotice(String(reason));
+      await refreshSession(current.id);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function questionAction(question: SettingQuestion, action: string) {
+    if (!current) return;
+    setSession(await invoke<OutlineSession>("update_outline_question_status", {
+      projectId: project.id,
+      artifactId: current.id,
+      questionId: question.id,
+      action,
+    }));
+    if (action === "clarify") setAnswers((value) => ({ ...value, [question.id]: question.authorAnswer }));
+  }
+
+  async function rephraseQuestion(question: SettingQuestion) {
+    if (!current) return;
+    setWorkingQuestion(question.id);
+    try {
+      setSession(await invoke<OutlineSession>("rephrase_outline_question", {
+        projectId: project.id,
+        artifactId: current.id,
+        questionId: question.id,
+      }));
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setWorkingQuestion("");
+    }
+  }
+
+  async function generateDirections(question: SettingQuestion) {
+    if (!current) return;
+    setWorkingQuestion(question.id);
+    try {
+      const data = await invoke<OutlineSession>("generate_outline_candidates", {
+        projectId: project.id,
+        artifactId: current.id,
+        questionId: question.id,
+        feedback: candidateFeedback[question.id] || "",
+      });
+      setSession(data);
+      const active = data.questions.find((item) => item.id === question.id)?.candidates.filter((candidate) => candidate.status === "active").length || 0;
+      setNotice(active ? `已根据当前大纲、设定和人物档案生成 ${active} 个方向` : "没有找到不违背现有设定的可靠方向；请补充一点你的直觉，再让AI继续推导");
+      setCandidateFeedback((value) => ({ ...value, [question.id]: "" }));
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setWorkingQuestion("");
+    }
+  }
+
+  async function adoptDirection(candidate: SettingCandidateData) {
+    if (!current) return;
+    setSession(await invoke<OutlineSession>("adopt_outline_candidate", {
+      projectId: project.id,
+      artifactId: current.id,
+      candidateId: candidate.id,
+      modification: candidateEdits[candidate.id] || "",
+    }));
+    setNotice("这个方向已进入本轮变化，仍需你集中确认");
+  }
+
+  async function saveChange(change: OutlineChange, status = change.status) {
+    if (!current) return;
+    const edit = changeEdits[change.id] || { title: change.title, content: change.content };
+    setSession(await invoke<OutlineSession>("update_outline_change", {
+      projectId: project.id,
+      artifactId: current.id,
+      changeId: change.id,
+      title: edit.title,
+      content: edit.content,
+      status,
+    }));
+    setChangeEdits((value) => {
+      const next = { ...value };
+      delete next[change.id];
+      return next;
+    });
+  }
+
+  async function applyChanges(useRevision: boolean) {
+    if (!current) return;
+    setBusy(true);
+    try {
+      await safeOutline.save();
+      const changeIds = Object.entries(selectedChanges).filter(([, selected]) => selected).map(([id]) => id);
+      const saved = await invoke<Artifact>("apply_outline_changes", {
+        projectId: project.id,
+        artifactId: current.id,
+        changeIds,
+        useRevision,
+      });
+      setCurrent(saved);
+      await Promise.all([refreshItems(), refreshSession(saved.id)]);
+      setSelectedChanges({});
+      setTab("draft");
+      setNotice(useRevision ? "AI建议稿已进入当前工作草稿，可以继续手动修改" : "选中的变化已加入当前工作草稿");
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function beginReview() {
+    if (!current) return;
+    setSession(await invoke<OutlineSession>("finish_outline_session", { projectId: project.id, artifactId: current.id }));
+    setNotice("已进入集中审阅；未处理内容还没有写进正式大纲");
+  }
+
+  async function resumeDiscussion() {
+    if (!current) return;
+    setSession(await invoke<OutlineSession>("resume_outline_session", { projectId: project.id, artifactId: current.id }));
+    setNotice("已返回讨论，当前草稿和本轮记录都保留");
+  }
+
+  async function confirmNode() {
+    if (!current) return;
+    try {
+      await safeOutline.save();
+      setSession(await invoke<OutlineSession>("confirm_outline_session", { projectId: project.id, artifactId: current.id }));
+      await refreshItems(current.id);
+      setNotice("当前大纲节点已由作者确认；以后仍可开启补充讨论");
+    } catch (reason) {
+      setNotice(String(reason));
+    }
+  }
+
+  async function startSupplement() {
+    if (!current) return;
+    setSession(await invoke<OutlineSession>("start_outline_supplement", { projectId: project.id, artifactId: current.id }));
+    setTab("dialogue");
+    setNotice("已开启新的补充讨论，只处理本次新增或修改");
+  }
+
+  async function saveSnapshot() {
+    if (!current) return;
+    try{await safeOutline.save();}catch(e){setNotice(String(e));return;}
+    setSession(await invoke<OutlineSession>("save_outline_snapshot", { projectId: project.id, artifactId: current.id }));
+    setNotice("当前工作草稿已保存为历史快照");
+  }
+
+  function branchFrom(rootId: string, source = outlineItems) {
+    const ids = new Set([rootId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const item of source) {
+        if (!ids.has(item.id) && ids.has(readArtifactMeta(item).parentId || "")) {
+          ids.add(item.id);
+          changed = true;
+        }
+      }
+    }
+    return source.filter((item) => ids.has(item.id));
+  }
+
+  async function trashCurrent() {
+    if (!current) return;
+    setBusy(true);
+    try {
+      await safeOutline.save();
+      const fresh=await invoke<Artifact[]>('list_artifacts',{projectId:project.id,kind:'outline'});
+      const branch=branchFrom(current.id,fresh).filter(item=>item.status!=='trashed');
+      for (const item of branch) {
+        await invoke<Artifact>("save_artifact", {
+          artifact: {
+            ...item,
+            status: "trashed",
+            metadataJson: JSON.stringify({ ...readArtifactMeta(item), trashedFromStatus: item.status }),
+          },
+        });
+      }
+      setCurrent(null);
+      setSession(null);
+      setTrashConfirm(false);
+      await refreshItems();
+      setNotice(branch.length > 1 ? `已将 ${branch.length} 个大纲节点移到回收站` : "已移到回收站；需要时可以恢复");
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreBranch(root: Artifact) {
+    const branch = branchFrom(root.id).filter((item) => item.status === "trashed");
+    setBusy(true);
+    try {
+      for (const item of branch) {
+        const meta = readArtifactMeta(item);
+        const { trashedFromStatus, ...rest } = meta;
+        await invoke<Artifact>("save_artifact", {
+          artifact: {
+            ...item,
+            status: typeof trashedFromStatus === "string" ? trashedFromStatus : "provisional",
+            metadataJson: JSON.stringify(rest),
+          },
+        });
+      }
+      await refreshItems(root.id);
+      setNotice(branch.length > 1 ? `已恢复“${root.title}”及其 ${branch.length - 1} 个子节点` : `已恢复“${root.title}”`);
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const repairSuggestions = useMemo(() => {
+    const active = [...items, ...storylines];
+    const books = active.filter((item) => readArtifactMeta(item).nodeType === "book");
+    const volumes = active.filter((item) => readArtifactMeta(item).nodeType === "volume");
+    const phases = active.filter((item) => readArtifactMeta(item).nodeType === "phase");
+    const chapters = active.filter((item) => readArtifactMeta(item).nodeType === "chapter");
+    const rootBook = books.find((item) => !(readArtifactMeta(item).parentId || "")) || books[0];
+    const parentFor = (item: Artifact) => {
+      const meta = readArtifactMeta(item);
+      const parent = active.find((candidate) => candidate.id === meta.parentId);
+      if (meta.nodeType === "book") return "";
+      if (parent && (outlineParentTypes[meta.nodeType] || []).includes(readArtifactMeta(parent).nodeType)) return parent.id;
+      if (meta.nodeType === "volume" || meta.nodeType === "storyline") return rootBook?.id || "";
+      if (meta.nodeType === "phase") return volumes[0]?.id || "";
+      if (meta.nodeType === "chapter") return phases[0]?.id || volumes[0]?.id || "";
+      if (meta.nodeType === "scene") return chapters[0]?.id || "";
+      return "";
+    };
+    const actions: Array<{ item: Artifact; kind: "move" | "trash"; parentId: string; reason: string }> = [];
+    for (const item of active) {
+      const parentId = parentFor(item);
+      const oldParent = readArtifactMeta(item).parentId || "";
+      if (parentId !== oldParent) actions.push({ item, kind: "move", parentId, reason: parentId ? `移到正确的${readArtifactMeta(item).nodeType === "storyline" ? "归属范围" : "上级结构"}` : "改为全书根节点" });
+    }
+    const kept = new Map<string, Artifact>();
+    for (const item of active) {
+      if (item.content.trim()) continue;
+      const meta = readArtifactMeta(item);
+      const parentId = parentFor(item);
+      const key = `${meta.nodeType}|${item.title.trim()}|${parentId}`;
+      if (kept.has(key)) actions.push({ item, kind: "trash", parentId, reason: `与“${kept.get(key)?.title}”同层、同名且都是空白节点` });
+      else kept.set(key, item);
+    }
+    return actions.filter((action, index) => !actions.some((other, otherIndex) => otherIndex > index && other.item.id === action.item.id && other.kind === "trash"));
+  }, [items, storylines]);
+
+  async function applyRepairs() {
+    setBusy(true);
+    try {
+      for (const action of repairSuggestions) {
+        const meta = readArtifactMeta(action.item);
+        await invoke<Artifact>("save_artifact", {
+          artifact: action.kind === "trash"
+            ? { ...action.item, status: "trashed", metadataJson: JSON.stringify({ ...meta, parentId: action.parentId, trashedFromStatus: action.item.status }) }
+            : { ...action.item, metadataJson: JSON.stringify({ ...meta, parentId: action.parentId }) },
+        });
+      }
+      setRepairOpen(false);
+      await refreshItems(current?.id);
+      setNotice(`已按确认结果整理 ${repairSuggestions.length} 项；被判定为重复的空白节点已进入回收站，可以恢复`);
+    } catch (reason) {
+      setNotice(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const displayedStorylines = storylines.map((line) => current?.id === line.id ? current : line);
+  const storylinePositions = items.filter((item) => ["volume", "phase", "chapter", "scene"].includes(readArtifactMeta(item).nodeType));
+  const beatTypeLabels: Record<string, string> = { appear: "出现", progress: "推进", turn: "转折", pause: "暂停", payoff: "回收" };
+  const positionOrder = new Map(storylinePositions.map((item, index) => [item.id, index]));
+
+  function explicitLineBeats(line: Artifact): StorylineBeat[] {
+    const raw = readArtifactMeta(line).lineBeats;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((beat) => beat && typeof beat === "object").map((beat) => ({
+      id: String(beat.id || crypto.randomUUID()),
+      positionId: String(beat.positionId || ""),
+      beatType: ["appear", "progress", "turn", "pause", "payoff"].includes(beat.beatType) ? beat.beatType : "progress",
+      planStatus: beat.planStatus === "actual" ? "actual" : "planned",
+      summary: String(beat.summary || ""),
+    }));
+  }
+
+  function linkedStorylinesForOutline(sourceId: string) {
+    const ids = new Set<string>();
+    const visited = new Set<string>();
+    let nextId = sourceId;
+    while (nextId && !visited.has(nextId) && visited.size < 9) {
+      visited.add(nextId);
+      const node = items.find((item) => item.id === nextId);
+      if (!node) break;
+      const meta = readArtifactMeta(node);
+      for (const id of Array.isArray(meta.storylineIds) ? meta.storylineIds : []) ids.add(String(id));
+      nextId = meta.parentId || "";
+    }
+    return ids;
+  }
+
+  function automaticActualBeats(line: Artifact): StorylineBeat[] {
+    return projectArtifacts
+      .filter((item) => item.kind === "chapter" && item.status === "final")
+      .filter((item) => linkedStorylinesForOutline(readArtifactMeta(item).sourceOutlineId || "").has(line.id))
+      .map((item) => ({ id: `actual-${item.id}`, positionId: readArtifactMeta(item).sourceOutlineId || "", beatType: "progress", planStatus: "actual", summary: `${item.title}已经定稿，故事线在正文中实际发生` }));
+  }
+
+  function setLineBeats(line: Artifact, beats: StorylineBeat[]) {
+    const updated = { ...line, metadataJson: JSON.stringify({ ...readArtifactMeta(line), lineBeats: beats }) };
+    setCurrent(line);setCurrent(()=>updated);
+    setNotice("故事线轨道已经更新，正在自动保存……");
+  }
+
+  function addLineBeat(line: Artifact) {
+    const positionId = beatDraft.positionId || storylinePositions[0]?.id || "";
+    if (!positionId || !beatDraft.summary.trim()) {
+      setNotice(storylinePositions.length ? "先写清这个节点发生了什么" : "先建立一个分卷、剧情阶段、章节或场景，再给故事线添加位置");
+      return;
+    }
+    const beats = explicitLineBeats(line);
+    setLineBeats(line, [...beats, { ...beatDraft, id: crypto.randomUUID(), positionId, summary: beatDraft.summary.trim() }]);
+    setBeatDraft({ id: "", positionId, beatType: "progress", planStatus: "planned", summary: "" });
+  }
+
+  function changeLineBeat(line: Artifact, beatId: string, patch: Partial<StorylineBeat>) {
+    setLineBeats(line, explicitLineBeats(line).map((beat) => beat.id === beatId ? { ...beat, ...patch } : beat));
+  }
+
+  function removeLineBeat(line: Artifact, beatId: string) {
+    setLineBeats(line, explicitLineBeats(line).filter((beat) => beat.id !== beatId));
+  }
+
+  const activeQuestions = session?.questions.filter((question) => ["open", "pending_confirmation"].includes(question.status)) || [];
+  const pendingChanges = session?.changes.filter((change) => change.status === "pending") || [];
+  const percent = session ? Math.min(100, (session.roundCount / session.roundLimit) * 100) : 0;
+  const metadata = readArtifactMeta(current);
+  const linkedIds: string[] = metadata.characterIds || [];
+
+  return (
+    <section className="outline-workspace">
+      {(safeOutline.error||safeOutline.pending.length>0)&&<section role="status"><p>{safeOutline.error||'修改已暂存到本机恢复草稿，离开页面仍会保留。'}</p>{safeOutline.pending.map(e=><div key={e.key}>{e.draft.title} {e.error}<button onClick={()=>safeOutline.recover(e.key)}>找回这份修改</button>{e.error&&<button onClick={()=>void safeOutline.saveCopy(e.key).catch(x=>setNotice(String(x)))}>另存恢复稿</button>}</div>)}<button onClick={()=>void safeOutline.save().catch(e=>setNotice(String(e)))}>重试保存</button></section>}
+      <header>
+        <div>
+          <p className="eyebrow">{project.title} · 按节点共创与确认</p>
+          <h1>{preparation==='book'?'全书走向':preparation==='arrangements'?'各卷、各章的安排':'结构大纲'}</h1>
+          <span>每个节点单独讨论；工作草稿持续修改，只有作者确认后才成为正式大纲。</span>
+        </div>
+        <div className="outline-header-actions">
+          {!preparation&&<button disabled={busy} onClick={() => setStarterPackOpen((value) => !value)}>AI完整示范链</button>}
+          <button className="primary" disabled={busy} onClick={() => openNewNode()}>＋ 新建节点</button>
+        </div>
+      </header>
+      {!preparation&&<TimelinePeek projectId={project.id} scope="outline" />}
+      {preparation&&<div className="preparation-scope">{preparation==='book'?'这里只讨论整本书的主要走向，不要求提前想好每卷每章。':'先选择具体的一卷、一章或一条故事线，再接着它的专属讨论。'}{current&&<><br/>当前讨论：{current.title} · {current.status==='confirmed'?'已确认':'工作稿，尚未确认'}</>}</div>}
+      {starterPackOpen && <section className="story-starter-pack">
+        <header><div><span>完全没想法时，不从空白页开始</span><h2>让AI先走通一条完整示范链</h2><p>它只给一条内部统一的路径：全书 → 第一卷 → 第一阶段 → 核心故事线 → 第一章 → 开场。所有内容都是工作稿。</p></div><button onClick={() => { setStarterPackOpen(false); setStarterPack(null); }}>关闭</button></header>
+        {!starterPack ? <div className="starter-pack-entry"><label>你有一点点直觉就写，没有也可以留空<textarea value={starterPackSeed} onChange={(event) => setStarterPackSeed(event.target.value)} placeholder="例如：我只有一个主角——他正义到连敌人都承认。其他内容请先搭一条可以批评的示范链。" /></label><button className="primary" disabled={busy} onClick={generateStarterPack}>{busy ? "正在生成整条示范链……" : "AI先完整示范一条"}</button></div> : <>
+          <section className="starter-pack-summary"><div><b>这条示范链的统一方向</b><p>{starterPack.summary}</p></div><aside><span>{starterPack.provider || "AI"}</span><small>{starterPack.model || "当前大纲模型"}</small></aside></section>
+          <div className="starter-pack-evidence"><article><b>承接的已确认内容</b>{starterPack.basis.length ? starterPack.basis.map((item) => <span key={item}>· {item}</span>) : <span>· 暂无</span>}</article><article><b>AI临时补充</b>{starterPack.assumptions.length ? starterPack.assumptions.map((item) => <span key={item}>· {item}</span>) : <span>· 没有额外假设</span>}</article><article><b>以后由作者决定</b>{starterPack.decisions.length ? starterPack.decisions.map((item) => <span key={item}>· {item}</span>) : <span>· 暂无阻塞决定</span>}</article></div>
+          <div className="starter-pack-chain">{([
+            ["book", "全书骨架"], ["volume", "第一卷"], ["phase", "第一剧情阶段"], ["storyline", "核心故事线"], ["chapter", "第一章"], ["scene", "开场场景"],
+          ] as const).map(([key, label], index) => <div className="starter-pack-chain-step" key={key}>{index > 0 && <i>↓</i>}<article><span>{label}</span><input value={starterPack[key].title} onChange={(event) => updateStarterPackNode(key, { title: event.target.value })} /><textarea value={starterPack[key].content} onChange={(event) => updateStarterPackNode(key, { content: event.target.value })} />{key === "phase" && <div className="starter-pack-phase"><label>阶段目标<input value={starterPack.phase.stageGoal || ""} onChange={(event) => updateStarterPackNode("phase", { stageGoal: event.target.value })} /></label><label>结束条件<input value={starterPack.phase.exitCondition || ""} onChange={(event) => updateStarterPackNode("phase", { exitCondition: event.target.value })} /></label></div>}</article></div>)}</div>
+          <footer className="starter-pack-actions"><label>哪里不满意，可以要求整条重新统一<textarea value={starterPackVariation} onChange={(event) => setStarterPackVariation(event.target.value)} placeholder="例如：不要从阴谋开始；第一阶段改成主角主动参加一次公开审判。" /></label><div><button disabled={busy || !starterPackVariation.trim()} onClick={generateStarterPack}>按反馈重做整条</button><button className="primary" disabled={busy} onClick={adoptStarterPack}>整条放入工作区</button></div><p>如果项目里已有同名节点，会另建“AI示范”版本，不覆盖原内容。</p></footer>
+        </>}
+      </section>}
+      {newNode && <section className="outline-new-panel">
+        <header><div><b>新建大纲内容</b><span>选择层级和开始方式，确认前不会生成任何节点。</span></div><button onClick={() => setNewNode(null)}>取消</button></header>
+        <div className="outline-new-fields">
+          <label>这一项是什么<select value={newNode.nodeType} onChange={(event) => { const nodeType = event.target.value; setNewNode({ ...newNode, nodeType, title: outlineDefaultTitles[nodeType], parentId: defaultParent(nodeType) }); }}>{Object.entries(outlineNodeLabels).filter(([value])=>!preparation||(preparation==='book'?value==='book':value!=='book')).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+          <label>名称<input value={newNode.title} onChange={(event) => setNewNode({ ...newNode, title: event.target.value })} /></label>
+          {outlineParentTypes[newNode.nodeType].length > 0 && <label>{newNode.nodeType === "storyline" ? "归属范围" : "放在哪个上级下"}<select value={newNode.parentId} onChange={(event) => setNewNode({ ...newNode, parentId: event.target.value })}><option value="">请先选择合适的上级</option>{legalOutlineParents(newNode.nodeType, [...items, ...storylines]).map((item) => <option value={item.id} key={item.id}>{outlineNodeLabels[readArtifactMeta(item).nodeType]} · {item.title}</option>)}</select></label>}
+        </div>
+        <div className="outline-start-modes">
+          <label className={newNode.startMode === "guided" ? "active" : ""}><input type="radio" checked={newNode.startMode === "guided"} onChange={() => setNewNode({ ...newNode, startMode: "guided" })} /><b>和AI一步步讨论</b><span>从当前层级最必要的问题开始。</span></label>
+          <label className={newNode.startMode === "ai" ? "active" : ""}><input type="radio" checked={newNode.startMode === "ai"} onChange={() => setNewNode({ ...newNode, startMode: "ai" })} /><b>AI先起草完整一版</b><span>适合完全没想法，先拿到可批评的草案。</span></label>
+          <label className={newNode.startMode === "blank" ? "active" : ""}><input type="radio" checked={newNode.startMode === "blank"} onChange={() => setNewNode({ ...newNode, startMode: "blank" })} /><b>空白开始</b><span>直接进入工作稿，自己先写。</span></label>
+        </div>
+        {newNode.startMode === "ai" && <label className="outline-starter-seed">已有一点想法就写在这里（可以留空）<textarea value={newNode.seed} onChange={(event) => setNewNode({ ...newNode, seed: event.target.value })} placeholder="例如：我只有一个爽点——主角能看见别人谎言的代价。其余请AI先搭一版。" /></label>}
+        <footer><span>{outlineParentTypes[newNode.nodeType].length > 0 && !newNode.parentId ? "这个层级需要先有合适的上级；也可以先建立上级骨架。" : `只会建立“${outlineNodeLabels[newNode.nodeType]}”，不会自动把下一层也全部创建。`}</span><button className="primary" disabled={busy || !newNode.title.trim() || (outlineParentTypes[newNode.nodeType].length > 0 && !newNode.parentId)} onClick={createNode}>{busy ? "正在创建……" : "确认创建"}</button></footer>
+      </section>}
+      <section className="artifact-workflow-card">
+        <div><b>现在做什么</b><p>选择一个节点，只讨论这个层级真正缺失的目标、阻力、选择、代价和变化。</p></div>
+        <div><b>做到这里就够了</b><p>当前节点能推动人物选择和下一事件，且没有阻塞冲突，就可以集中确认。</p></div>
+        <div><b>暂时不用想</b><p>下一层章节数量、逐场动作和精确伏笔落点，都可以等真正写到时再决定。</p></div>
+      </section>
+      <section className="outline-relationship-map"><div><b>全书骨架</b><span>整本书为什么向前走</span></div><i>→</i><div><b>分卷</b><span>这一卷完成什么变化</span></div><i>→</i><div><b>剧情阶段</b><span>目标达成才结束，不限制章数</span></div><i>→</i><div><b>章节</b><span>一次关键选择造成什么变化</span></div><i>→</i><div><b>场景</b><span>当下行动怎样发生</span></div><aside><b>故事线</b><span>独立存在，可穿过多个层级</span></aside></section>
+      <section className="storyline-board-entry"><div><b>故事线可视化轨道</b><span>把每条线何时出现、推进、转折、暂停和回收放在同一张图里，并区分计划与正文实际发生。</span></div><button onClick={() => setStorylineBoardOpen((value) => !value)}>{storylineBoardOpen ? "收起轨道" : "打开故事线轨道"}</button></section>
+      {storylineBoardOpen && <section className="storyline-board">
+        <header><div><span>横向是故事进程，纵向是不同故事线</span><h2>故事线轨道</h2></div><div className="storyline-legend"><span><i className="planned" />计划</span><span><i className="actual" />正文实际发生</span></div></header>
+        {displayedStorylines.length ? <div className="storyline-lanes">{displayedStorylines.map((line) => {
+          const explicit = explicitLineBeats(line);
+          const actual = automaticActualBeats(line);
+          const beats = [...explicit, ...actual].sort((left, right) => (positionOrder.get(left.positionId) ?? 999) - (positionOrder.get(right.positionId) ?? 999));
+          const active = current?.id === line.id;
+          return <article className={active ? "active" : ""} key={line.id}>
+            <button className="storyline-lane-title" onClick={() => setCurrent(line)}><span>{line.status === "confirmed" ? "已确认" : "工作中"}</span><b>{line.title}</b><small>{beats.length} 个节点</small></button>
+            <div className="storyline-track"><i />{beats.length ? beats.map((beat) => {
+              const position = items.find((item) => item.id === beat.positionId);
+              return <button className={`storyline-beat ${beat.planStatus}`} onClick={() => setCurrent(line)} key={beat.id}><span>{beatTypeLabels[beat.beatType]}</span><b>{beat.summary}</b><small>{position?.title || "暂未指定位置"}</small></button>;
+            }) : <p>这条线还没有轨道节点。</p>}</div>
+            {active && <section className="storyline-beat-editor">
+              <header><b>编辑“{line.title}”的轨道节点</b><span>计划可以随写作调整；标记为“正文实际发生”的内容只代表已经写出的事实。</span></header>
+              {explicit.length > 0 && <div className="storyline-beat-list">{explicit.map((beat) => <article key={beat.id}>
+                <select value={beat.positionId} onChange={(event) => changeLineBeat(line, beat.id, { positionId: event.target.value })}>{storylinePositions.map((item) => <option value={item.id} key={item.id}>{outlineNodeLabels[readArtifactMeta(item).nodeType]} · {item.title}</option>)}</select>
+                <select value={beat.beatType} onChange={(event) => changeLineBeat(line, beat.id, { beatType: event.target.value as StorylineBeat["beatType"] })}>{Object.entries(beatTypeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
+                <select value={beat.planStatus} onChange={(event) => changeLineBeat(line, beat.id, { planStatus: event.target.value as StorylineBeat["planStatus"] })}><option value="planned">计划</option><option value="actual">正文实际发生</option></select>
+                <input value={beat.summary} onChange={(event) => changeLineBeat(line, beat.id, { summary: event.target.value })} />
+                <button className="danger" onClick={() => removeLineBeat(line, beat.id)}>删除</button>
+              </article>)}</div>}
+              <div className="storyline-beat-add">
+                <select value={beatDraft.positionId || storylinePositions[0]?.id || ""} onChange={(event) => setBeatDraft({ ...beatDraft, positionId: event.target.value })}><option value="">选择发生位置</option>{storylinePositions.map((item) => <option value={item.id} key={item.id}>{outlineNodeLabels[readArtifactMeta(item).nodeType]} · {item.title}</option>)}</select>
+                <select value={beatDraft.beatType} onChange={(event) => setBeatDraft({ ...beatDraft, beatType: event.target.value as StorylineBeat["beatType"] })}>{Object.entries(beatTypeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
+                <select value={beatDraft.planStatus} onChange={(event) => setBeatDraft({ ...beatDraft, planStatus: event.target.value as StorylineBeat["planStatus"] })}><option value="planned">计划</option><option value="actual">正文实际发生</option></select>
+                <input value={beatDraft.summary} onChange={(event) => setBeatDraft({ ...beatDraft, summary: event.target.value })} placeholder="这一节点发生什么变化" />
+                <button className="primary" onClick={() => addLineBeat(line)}>＋ 添加节点</button>
+              </div>
+            </section>}
+          </article>;
+        })}</div> : <div className="timeline-empty">还没有故事线。先新建一条故事线，或使用“AI完整示范链”。</div>}
+      </section>}
+      {repairSuggestions.length > 0 && <section className="outline-repair-banner"><div><b>发现 {repairSuggestions.length} 项旧结构需要整理</b><span>包括放错层级或重复的空白节点。先看建议，确认后才会改。</span></div><button onClick={() => setRepairOpen((value) => !value)}>{repairOpen ? "收起建议" : "查看整理建议"}</button></section>}
+      {repairOpen && repairSuggestions.length > 0 && <section className="outline-repair-panel"><header><div><b>现有结构整理预览</b><span>移动只改变所属层级；重复空白节点会进回收站，不会永久删除。</span></div><button onClick={() => setRepairOpen(false)}>取消</button></header>{repairSuggestions.map((action) => <article key={`${action.item.id}-${action.kind}`}><span>{action.kind === "trash" ? "移入回收站" : "调整层级"}</span><b>{action.item.title}</b><p>{action.reason}{action.kind === "move" && action.parentId ? `：${[...items, ...storylines].find((item) => item.id === action.parentId)?.title || "正确上级"}` : ""}</p></article>)}<footer><button className="primary" disabled={busy} onClick={applyRepairs}>{busy ? "正在整理……" : "确认并执行这些整理"}</button></footer></section>}
+      <div className="outline-layout">
+        <aside className="outline-tree">
+          <strong>大纲节点</strong>
+          <div className="outline-create-grid">
+            {Object.entries(outlineNodeLabels).filter(([value]) => value !== "storyline"&&(!preparation||(preparation==='book'?value==='book':value!=='book'))).map(([value, label]) => <button type="button" disabled={busy} onClick={() => openNewNode(value)} key={value}>＋ {label}</button>)}
+          </div>
+          <div className="artifact-list">
+            {items.filter(inScope).map((item) => {
+              const meta = readArtifactMeta(item);
+              return <button className={current?.id === item.id ? "active" : ""} disabled={busy||!!workingQuestion} onClick={() => setCurrent(item)} key={item.id} style={{ paddingLeft: `${14 + (["book", "volume", "phase", "chapter", "scene"].indexOf(meta.nodeType) + 1) * 9}px` }}>
+                <span>{outlineNodeLabels[meta.nodeType] || "故事线"} · {item.status === "confirmed" ? "已确认" : "工作中"}</span>
+                <b>{item.title}</b>
+                <small>{new Date(item.updatedAt).toLocaleDateString("zh-CN")}</small>
+              </button>;
+            })}
+          </div>
+          <section className="outline-storylines" hidden={preparation==='book'}><header><strong>独立故事线</strong><button type="button" disabled={busy} onClick={() => openNewNode("storyline")}>＋ 新建</button></header><p>故事线可以跨卷、章节和场景，不再夹在结构树里。</p>{storylines.length ? storylines.map((item) => <button className={current?.id === item.id ? "active" : ""} onClick={() => setCurrent(item)} key={item.id}><span>{item.status === "confirmed" ? "已确认" : "工作中"}</span><b>{item.title}</b></button>) : <small>还没有故事线</small>}</section>
+          {trashedItems.length > 0 && <details className="outline-trash">
+            <summary>已删除节点 · {trashedItems.length}</summary>
+            {trashedItems.map((item) => <div key={item.id}><span>{item.title}</span><button disabled={busy} onClick={() => restoreBranch(item)}>恢复</button></div>)}
+          </details>}
+        </aside>
+        {current ? <article className="outline-main">
+          <div className="outline-node-toolbar">
+            <input value={current.title} onChange={(event) => setCurrent(value=>value?{ ...value, title: event.target.value }:value)} />
+            <select value={metadata.nodeType || "storyline"} disabled title="层级在创建时确定；如选错，请新建正确层级后移动内容">{Object.entries(outlineNodeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
+            <select value={metadata.parentId || ""} onChange={(event) => updateMetadata({ parentId: event.target.value })}>
+              <option value="">{metadata.nodeType === "book" ? "全书根节点" : metadata.nodeType === "storyline" ? "尚未选择归属范围" : "尚未选择上级"}</option>
+              {legalOutlineParents(metadata.nodeType || "storyline", [...items, ...storylines], current.id).map((item) => <option value={item.id} key={item.id}>{outlineNodeLabels[readArtifactMeta(item).nodeType]} · {item.title}</option>)}
+            </select>
+            <button type="button" onClick={saveSnapshot}>保存历史快照</button>
+            <button type="button" className="danger" onClick={() => setTrashConfirm(true)}>移到回收站</button>
+          </div>
+          {trashConfirm && <section className="outline-delete-confirm">
+            <div><b>确认移入回收站？</b><span>{branchFrom(current.id).length > 1 ? `“${current.title}”及下面的 ${branchFrom(current.id).length - 1} 个子节点会一起移入，之后可以恢复。` : `“${current.title}”会从大纲树移除，之后可以恢复。`}</span></div>
+            <button type="button" onClick={() => setTrashConfirm(false)}>取消</button>
+            <button type="button" className="danger" disabled={busy} onClick={trashCurrent}>{busy ? "正在移入……" : "确认移入"}</button>
+          </section>}
+          {metadata.nodeType === "phase" && <section className="outline-phase-definition"><header><div><b>剧情阶段定义</b><span>AI可以提出，但作者可以完全重写；阶段长度不绑定章节数。</span></div></header><label>这个阶段要推进什么<textarea value={metadata.stageGoal || ""} onChange={(event) => updateMetadata({ stageGoal: event.target.value })} placeholder="例如：主角从怀疑教廷高层，推进到确认先辈已经被污染。" /></label><label>发生什么才算这个阶段结束<textarea value={metadata.exitCondition || ""} onChange={(event) => updateMetadata({ exitCondition: event.target.value })} placeholder="例如：主角亲自取得不可否认的证据，并决定不再服从先辈。" /></label></section>}
+          {profiles.length > 0 && <section className="artifact-character-links">
+            <b>当前节点的参与人物</b><span>AI只把勾选人物作为当前节点的重点，不会擅自改变其他人物。</span>
+            <div>{profiles.map((profile) => <label key={profile.id}><input type="checkbox" checked={linkedIds.includes(profile.id)} onChange={() => updateMetadata({ characterIds: linkedIds.includes(profile.id) ? linkedIds.filter((id) => id !== profile.id) : [...linkedIds, profile.id] })} />{profile.name}</label>)}</div>
+          </section>}
+          {metadata.nodeType !== "storyline" && storylines.length > 0 && <section className="artifact-character-links outline-line-links">
+            <b>穿过当前节点的故事线</b><span>故事线独立存在；勾选后，AI写当前节点时会一起读取它。</span>
+            <div>{storylines.map((line) => { const ids: string[] = metadata.storylineIds || []; return <label key={line.id}><input type="checkbox" checked={ids.includes(line.id)} onChange={() => updateMetadata({ storylineIds: ids.includes(line.id) ? ids.filter((id) => id !== line.id) : [...ids, line.id] })} />{line.title}</label>; })}</div>
+          </section>}
+          {preparation&&<details className="preparation-existing" key={current.id} open><summary>这部分已有的内容 · {current.status==='confirmed'?'已确认':'工作稿'}</summary><pre>{current.content||'尚未填写，可以先在下方讨论。'}</pre></details>}
+          {preparation&&!!session?.messages.length&&<details className="preparation-existing"><summary>这部分以前聊过的内容 · {session.messages.length} 条</summary>{session.messages.map(m=><p key={m.id}><b>{m.role==='user'?'你':'AI'}：</b>{m.content}</p>)}</details>}
+          <nav className="outline-tabs">
+            <button className={tab === "dialogue" ? "active" : ""} onClick={() => setTab("dialogue")}>讨论构思 {activeQuestions.length ? `· ${activeQuestions.length}项待处理` : ""}</button>
+            <button className={tab === "draft" ? "active" : ""} onClick={() => setTab("draft")}>大纲正文 · 可直接修改</button>
+          </nav>
+          {tab === "draft" ? <section className="outline-draft-pane">
+            <textarea value={current.content} onChange={(event) => setCurrent(value=>value?{ ...value, content: event.target.value }:value)} placeholder="在这里直接修改当前工作大纲。讨论中采纳的内容会进入这里，但不会自动成为已确认版本。" />
+            <div className="outline-history"><b>历史快照</b>{session?.snapshots.length ? session.snapshots.map((snapshot) => <details key={snapshot.id}><summary>{snapshot.title}</summary><pre>{snapshot.content}</pre></details>) : <span>还没有历史快照；只有点击“保存历史快照”才会产生版本。</span>}</div>
+          </section> : <section className="outline-dialogue-pane">
+            {loading ? <div className="outline-empty">正在载入这个节点的讨论……</div> : session ? <>
+              <div className="outline-progress"><div><b>第 {session.sessionNo} 次讨论</b><span>{session.roundCount} / {session.roundLimit} 轮</span></div><i><span style={{ width: `${percent}%` }} /></i><p>{session.status === "active" ? "AI会在当前层已经足够时建议结束，不需要聊满8轮。" : session.stopReason}</p></div>
+              <section className="outline-starter-entry"><div><b>完全没想法也可以开始</b><span>AI会读已有设定和上级结构，先给一份仅限“{outlineNodeLabels[metadata.nodeType] || "当前"}”层级的完整草案，不会直接确认。</span></div><input value={starterSeed} onChange={(event) => setStarterSeed(event.target.value)} placeholder="有一点直觉就写；没有可以留空" /><button disabled={busy} onClick={() => generateStarter()}>{busy ? "正在起草……" : "AI先起草一版"}</button></section>
+              {starter && <section className="outline-starter-preview">
+                <header><div><b>AI起始草案</b><span>{starter.provider || "AI"} · {starter.model || "当前大纲模型"}</span></div><button onClick={() => setStarter(null)}>全部放弃</button></header>
+                <p className="outline-starter-summary">{starter.summary}</p>
+                {metadata.nodeType === "phase" && (starter.stageGoal || starter.exitCondition) && <div className="outline-starter-evidence"><article><b>AI建议的阶段目标</b><span>{starter.stageGoal || "暂未提出"}</span></article><article><b>AI建议的结束条件</b><span>{starter.exitCondition || "暂未提出"}</span></article></div>}
+                <div className="outline-starter-evidence"><article><b>承接的已有内容</b>{starter.basis.length ? starter.basis.map((item) => <span key={item}>· {item}</span>) : <span>· 暂无可承接的已确认资料</span>}</article><article><b>AI临时补充，尚未确认</b>{starter.assumptions.length ? starter.assumptions.map((item) => <span key={item}>· {item}</span>) : <span>· 没有额外假设</span>}</article><article><b>后续由作者决定</b>{starter.decisions.length ? starter.decisions.map((item) => <span key={item}>· {item}</span>) : <span>· 暂无阻塞决定</span>}</article></div>
+                <div className="outline-starter-sections">{starter.sections.map((section, index) => <label key={`${section.title}-${index}`}><input type="checkbox" checked={Boolean(starterSelected[index])} onChange={(event) => setStarterSelected((value) => ({ ...value, [index]: event.target.checked }))} /><span><b>{section.title}</b><small>{section.content}</small></span></label>)}</div>
+                <label className="outline-starter-rewrite">哪里不满意<input value={starterVariation} onChange={(event) => setStarterVariation(event.target.value)} placeholder="例如：不要靠背叛制造转折；让主角主动选择承担代价" /></label>
+                <footer><button disabled={busy || !starterVariation.trim()} onClick={() => generateStarter(current, starterSeed, starterVariation)}>按反馈重写</button><button onClick={() => { setText(`我想继续讨论这份AI草案。我的初步意见是：${starterVariation || "请先从其中最影响主角选择的部分开始，帮我看哪里需要调整。"}`); setStarter(null); }}>继续讨论这份草案</button><button onClick={() => adoptStarter(false)}>只采纳勾选部分</button><button className="primary" onClick={() => adoptStarter(true)}>整份放入工作稿</button></footer>
+              </section>}
+              {session.lastTurn?.understanding && <article className="outline-understanding"><b>AI对上一轮的理解</b><p>{session.lastTurn.understanding}</p>{session.lastTurn.readyReason && <small>完成度 {session.lastTurn.readinessScore || 0}% · {session.lastTurn.readyReason}</small>}</article>}
+              <section className="outline-questions"><header><div><b>当前需要一起解决的问题</b><span>已经回答并确认的问题不会重复出现；不知道也可以让AI给方向。</span></div></header>
+                {activeQuestions.length ? activeQuestions.map((question) => <article className={question.status === "pending_confirmation" ? "answered" : ""} key={question.id}>
+                  <header><b>{question.question}</b><span>{question.reason}</span></header>
+                  {question.status === "pending_confirmation" ? <div className="outline-answer-confirm"><small>{question.question.startsWith("这个问题以前回答过") ? "过去回答" : "你的回答"}：{question.authorAnswer}</small><p>{question.question.startsWith("这个问题以前回答过") ? question.reason : `AI理解：${question.aiUnderstanding || question.authorAnswer}`}</p><button onClick={() => questionAction(question, "confirm")}>{question.question.startsWith("这个问题以前回答过") ? "继续沿用" : "理解正确"}</button><button onClick={() => questionAction(question, "clarify")}>{question.question.startsWith("这个问题以前回答过") ? "修改旧答案" : "需要补充"}</button><button onClick={() => questionAction(question, "defer")}>以后再想</button></div> : <>
+                    <textarea value={answers[question.id] || ""} onChange={(event) => setAnswers((value) => ({ ...value, [question.id]: event.target.value }))} placeholder={question.answerHint || "用自己的话回答；不需要使用大纲术语"} />
+                    <div className="outline-question-actions"><button disabled={workingQuestion === question.id} onClick={() => rephraseQuestion(question)}>没看懂，换种说法</button><button disabled={workingQuestion === question.id} onClick={() => generateDirections(question)}>没想法，给我几个方向</button><button onClick={() => questionAction(question, "defer")}>这个以后再想</button></div>
+                    {question.candidates.filter((candidate) => candidate.status === "active").length > 0 && <div className="outline-directions">{question.candidates.filter((candidate) => candidate.status === "active").map((candidate) => <article key={candidate.id}><b>{candidate.title}</b><p>{candidate.content}</p><div className="outline-direction-basis"><b>与现有设定的关系</b><small>{candidate.impact}</small></div><input value={candidateEdits[candidate.id] || ""} onChange={(event) => setCandidateEdits((value) => ({ ...value, [candidate.id]: event.target.value }))} placeholder="可以写下你要修改的地方" /><button onClick={() => adoptDirection(candidate)}>采用或修改后采用</button></article>)}<input value={candidateFeedback[question.id] || ""} onChange={(event) => setCandidateFeedback((value) => ({ ...value, [question.id]: event.target.value }))} placeholder="都不喜欢的话，说说原因，再换一批" /><button onClick={() => generateDirections(question)}>按反馈换一批</button></div>}
+                  </>}
+                </article>) : <div className="outline-empty">当前没有必须回答的新问题。你可以自由补充，或者进入集中审阅。</div>}
+              </section>
+              {session.status === "active" && <form className="outline-compose" onSubmit={(event) => { event.preventDefault(); void runTurn(); }}><label>自由补充或修正<input value={text} onChange={(event) => setText(event.target.value)} placeholder="例如：第二点保留，但主角不是被迫离开，而是主动离开……" /></label><button className="primary" disabled={busy || (!text.trim() && !Object.values(answers).some((value) => value.trim()))}>{busy ? "正在整理……" : "提交本轮回答"}</button></form>}
+              {pendingChanges.length > 0 && <section className="outline-changes"><header><div><b>本轮提取出的变化</b><span>逐项编辑和选择；未采纳前不会写进当前大纲。</span></div></header>{pendingChanges.map((change) => { const edit = changeEdits[change.id] || { title: change.title, content: change.content }; return <article key={change.id}><label className="outline-change-check"><input type="checkbox" checked={Boolean(selectedChanges[change.id])} onChange={(event) => setSelectedChanges((value) => ({ ...value, [change.id]: event.target.checked }))} /><span>{change.changeKind === "update" ? "修改" : change.changeKind === "remove" ? "删除" : change.changeKind === "defer" ? "暂缓" : "新增"}</span></label><input value={edit.title} onChange={(event) => setChangeEdits((value) => ({ ...value, [change.id]: { ...edit, title: event.target.value } }))} /><textarea value={edit.content} onChange={(event) => setChangeEdits((value) => ({ ...value, [change.id]: { ...edit, content: event.target.value } }))} />{change.reason && <small>{change.reason}</small>}{change.conflictText && <p className="outline-conflict">冲突：{change.conflictText}</p>}<div><button onClick={() => saveChange(change)}>保存修改</button><button onClick={() => saveChange(change, "deferred")}>暂时保留</button><button onClick={() => saveChange(change, "rejected")}>不采纳</button></div></article>; })}<footer><button disabled={busy} onClick={() => applyChanges(false)}>只采纳选中部分</button>{session.lastTurn?.draftRevision && <button className="primary" disabled={busy} onClick={() => applyChanges(true)}>采纳AI完整建议稿</button>}</footer></section>}
+              {session.lastTurn?.draftRevision && <details className="outline-revision"><summary>查看AI整理的完整工作草稿建议</summary><pre>{session.lastTurn.draftRevision}</pre><div><button onClick={() => void runTurn("刚才的完整建议稿不符合我的想法。请保留已经明确认可的内容，换一个实质不同的组织方向，并说明主要差异。")}>不满意，换一个方向</button><button onClick={() => setTab("draft")}>我自己修改当前草稿</button></div></details>}
+              <footer className="outline-session-actions">{session.status === "active" ? <button onClick={beginReview}>结束讨论并集中确认</button> : session.status === "review" ? <><button onClick={resumeDiscussion}>返回继续讨论</button><button className="primary" onClick={confirmNode}>确认当前大纲节点</button></> : <><span>这个节点已经由作者确认。</span><button onClick={startSupplement}>新增讨论</button></>}</footer>
+            </> : null}
+          </section>}
+          {notice && <p className="workspace-notice">{notice}</p>}
+        </article> : <div className="artifact-welcome"><i>纲</i><h2>选择已有节点，或新建一个节点</h2><p>可以从全书、分卷、章节或一个场景开始，不要求按顺序全部想好。</p></div>}
+      </div>
+    </section>
+  );
+}
+
+export function ArtifactWorkspace({
   project,
   module,
 }: {
@@ -3214,7 +4460,8 @@ function ArtifactWorkspace({
 }) {
   const config = moduleConfig[module];
   const [items, setItems] = useState<Artifact[]>([]);
-  const [current, setCurrent] = useState<Artifact | null>(null);
+  const safeEditor=useSafeEditor(project.id,module);
+  const {current,setCurrent}=safeEditor;
   const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -3227,6 +4474,13 @@ function ArtifactWorkspace({
     model: string;
   } | null>(null);
   const [sourceArtifactId, setSourceArtifactId] = useState("");
+  const [writingProgress, setWritingProgress] = useState<WritingProgress | null>(null);
+  async function refreshWritingProgress() {
+    if (module !== "drafting") return null;
+    const value = await invoke<WritingProgress>("get_writing_progress", { projectId: project.id });
+    setWritingProgress(value);
+    return value;
+  }
   async function refresh(selectId?: string) {
     const every = await invoke<Artifact[]>("list_artifacts", {
       projectId: project.id,
@@ -3249,21 +4503,13 @@ function ArtifactWorkspace({
     setPreview(null);
     setSourceArtifactId("");
     refresh();
+    refreshWritingProgress().catch(() => setWritingProgress(null));
     invoke<CharacterProfile[]>("list_character_profiles", {
       projectId: project.id,
     })
       .then(setProfiles)
       .catch(() => setProfiles([]));
   }, [module]);
-  useEffect(() => {
-    if (!current?.id) return;
-    const timer = window.setTimeout(() => {
-      invoke<Artifact>("save_artifact", { artifact: current })
-        .then(() => setNotice("已自动保存"))
-        .catch(() => setNotice("自动保存失败"));
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [current?.title, current?.content, current?.status, current?.metadataJson]);
   function blank(title = config.newTitle): Artifact {
     const metadata =
       module === "outline"
@@ -3292,12 +4538,13 @@ function ArtifactWorkspace({
   }
   async function save() {
     if (!current) return;
-    const saved = await invoke<Artifact>("save_artifact", {
-      artifact: current,
-    });
+    let saved:Artifact|null;
+    try{saved=await safeEditor.save();}catch(e){setNotice(String(e));return;}
+    if(!saved)return;
     setCurrent(saved);
     await refresh(saved.id);
-    setNotice("已保存到本机");
+    const progress = await refreshWritingProgress();
+    setNotice(progress?.reviewDue ? `已保存到本机；已有 ${progress.chaptersSinceReview} 章新定稿，已达到下一次大纲偏离检查条件` : "已保存到本机");
   }
   async function generate() {
     if (!current && !sourceArtifactId) return;
@@ -3306,6 +4553,23 @@ function ArtifactWorkspace({
     setPreview(null);
     try {
       const selectedSource = allItems.find((item) => item.id === sourceArtifactId);
+      const selectedOutlineChain = (() => {
+        if (!selectedSource || selectedSource.kind !== "outline") return selectedSource ? [selectedSource] : [];
+        const chain: Artifact[] = [selectedSource];
+        const visited = new Set([selectedSource.id]);
+        let parentId = readArtifactMeta(selectedSource).parentId || "";
+        while (parentId && chain.length < 9 && !visited.has(parentId)) {
+          const parent = allItems.find((item) => item.id === parentId && item.kind === "outline");
+          if (!parent) break;
+          chain.unshift(parent);
+          visited.add(parent.id);
+          parentId = readArtifactMeta(parent).parentId || "";
+        }
+        return chain;
+      })();
+      const selectedSourceText = selectedOutlineChain.length
+        ? selectedOutlineChain.map((item) => `【${outlineNodeLabels[readArtifactMeta(item).nodeType] || "大纲"}｜${item.title}｜${item.status}】\n${item.content || "尚未填写"}`).join("\n\n")
+        : "未选择";
       const metadata = readArtifactMeta(current);
       const linkedNames = profiles
         .filter((profile) => (metadata.characterIds || []).includes(profile.id))
@@ -3325,7 +4589,7 @@ function ArtifactWorkspace({
       const request =
         module === "editing"
           ? `${level}\n${instruction || config.action}\n${level.startsWith("L4") ? "本轮只给重构方案，不改写正文。" : "本轮先诊断；如给出修改稿，必须与诊断分开。"}\n\n待审文本：\n${selectedSource?.content || current?.content || ""}`
-          : `${instruction || config.action}\n\n当前工作层级：${metadata.nodeType ? outlineNodeLabels[metadata.nodeType] || metadata.nodeType : "当前模块"}\n关联人物：${linkedNames.join("、") || "未指定"}\n\n选定承接资料：\n${selectedSource ? `【${selectedSource.title}】\n${selectedSource.content}` : "未选择"}\n\n当前草稿：\n${current?.content || ""}`;
+          : `${instruction || config.action}\n\n当前工作层级：${metadata.nodeType ? outlineNodeLabels[metadata.nodeType] || metadata.nodeType : "当前模块"}\n关联人物：${linkedNames.join("、") || "未指定"}\n\n选定承接资料的完整上级链：\n${selectedSourceText}\n\n当前草稿：\n${current?.content || ""}`;
       const result = await invoke<{
         content: string;
         provider: string;
@@ -3447,11 +4711,13 @@ function ArtifactWorkspace({
         </div>
         <div>
           <button onClick={exportAll}>导出全书</button>
-          <button className="primary" onClick={() => setCurrent(blank())}>
+          <button className="primary" onClick={() => { setCurrent(blank()); setPreview(null); if (module === "drafting") setSourceArtifactId(""); }}>
             ＋ 新建
           </button>
         </div>
       </header>
+      <TimelinePeek projectId={project.id} scope={module} />
+      {(safeEditor.error||safeEditor.pending.length>0)&&<section role="status"><p>{safeEditor.error||(safeEditor.pending.some(e=>e.error)?'保存尚未完成，修改仍在本机恢复草稿中。可找回查看或重试。':'修改已暂存到本机恢复草稿，正在写入项目；离开页面仍会保留。')}</p>{safeEditor.pending.map(e=><div key={e.key}><span>{e.draft.title} {e.error||''}</span><button onClick={()=>safeEditor.recover(e.key)}>找回这份修改</button>{e.error&&<button onClick={()=>void safeEditor.saveCopy(e.key).catch(x=>setNotice(String(x)))}>另存恢复稿，不覆盖原稿</button>}</div>)}<button onClick={()=>void safeEditor.retryAll().then(()=>refresh()).catch(e=>setNotice(String(e)))}>重试保存</button></section>}
       <section className="artifact-workflow-card">
         <div>
           <b>现在做什么</b>
@@ -3466,6 +4732,7 @@ function ArtifactWorkspace({
           <p>{artifactWorkflow[module]?.later}</p>
         </div>
       </section>
+      {module === "drafting" && <CreativeMaintenance key={project.id} projectId={project.id} revisionKey={`${current?.id}-${current?.status}-${current?.content.length}-${writingProgress?.finalChapterCount}`} />}
       <div className="artifact-layout">
         <aside>
           <strong>项目内容</strong>
@@ -3487,9 +4754,10 @@ function ArtifactWorkspace({
                 onClick={() => {
                   setCurrent(item);
                   setPreview(null);
+                  if (module === "drafting") setSourceArtifactId(readArtifactMeta(item).sourceOutlineId || "");
                 }}
                 key={item.id}
-                style={module === "outline" ? { paddingLeft: `${12 + (["book", "volume", "storyline", "chapter", "scene"].indexOf(meta.nodeType) + 1) * 8}px` } : undefined}
+                style={module === "outline" ? { paddingLeft: `${12 + (["book", "volume", "phase", "storyline", "chapter", "scene"].indexOf(meta.nodeType) + 1) * 8}px` } : undefined}
               >
                 <span>
                   {item.kind === "voice_sample"
@@ -3513,13 +4781,13 @@ function ArtifactWorkspace({
               <input
                 value={current.title}
                 onChange={(e) =>
-                  setCurrent({ ...current, title: e.target.value })
+                  setCurrent(value=>value?{ ...value, title: e.target.value }:value)
                 }
               />
               <select
                 value={current.status}
                 onChange={(e) =>
-                  setCurrent({ ...current, status: e.target.value })
+                  setCurrent(value=>value?{ ...value, status: e.target.value }:value)
                 }
               >
                 {current.kind === "voice_sample" ? (
@@ -3528,7 +4796,7 @@ function ArtifactWorkspace({
                   <>
                     <option value="draft">初稿</option>
                     <option value="revision">修订稿</option>
-                    <option value="final">作者确认稿</option>
+                    <option value="final">本章定稿</option>
                   </>
                 ) : (
                   <>
@@ -3600,7 +4868,7 @@ function ArtifactWorkspace({
                 {module === "drafting" ? "承接哪个大纲节点" : "检查哪个正文版本"}
                 <select
                   value={sourceArtifactId}
-                  onChange={(event) => setSourceArtifactId(event.target.value)}
+                  onChange={(event) => { setSourceArtifactId(event.target.value); if (module === "drafting") updateMetadata({ sourceOutlineId: event.target.value }); }}
                 >
                   <option value="">未选择</option>
                   {allItems
@@ -3613,7 +4881,7 @@ function ArtifactWorkspace({
               className={config.kind === "chapter" ? "manuscript" : ""}
               value={current.content}
               onChange={(e) =>
-                setCurrent({ ...current, content: e.target.value })
+                setCurrent(value=>value?{ ...value, content: e.target.value }:value)
               }
               placeholder={config.placeholder}
             />

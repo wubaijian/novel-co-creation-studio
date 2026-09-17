@@ -1,0 +1,19 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {createElement} from 'react';import {renderToStaticMarkup} from 'react-dom/server';import ts from 'typescript';
+const require=createRequire(import.meta.url);
+const source=fs.readFileSync(new URL('../src/PreparationRoom.tsx',import.meta.url),'utf8').replace('function Discussion(','export function Discussion(');
+const options={module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022};
+const helpers={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/preparationReview.ts',import.meta.url),'utf8'),{compilerOptions:options}).outputText,{exports:helpers});
+const artifact={id:'a',projectId:'p',kind:'outline',content:'旧稿',title:'第一卷',status:'provisional',metadataJson:'{}',updatedAt:'v1'};
+const changes=[{id:'one',title:'采用改动',content:'修订内容',updatedAt:'v1',status:'pending',changeKind:'update',conflictText:'',sourceText:'',reason:''},{id:'two',title:'不采用的冲突',content:'未采纳',updatedAt:'v1',status:'pending',changeKind:'add',conflictText:'旧矛盾',sourceText:'',reason:''}];
+const session={sessionId:'s',messages:[],changes,questions:[],snapshots:[],roundCount:1,roundLimit:8,status:'review'};
+const review={sessionId:'s',lastMessageId:'',baseArtifact:artifact,items:Object.fromEntries(changes.map(c=>[c.id,{...helpers.reviewEdit({...c,conflict:c.conflictText}),decision:c.id==='one'?'confirm':'reject'}])),questions:[],outlineText:'已整合完整稿',manualOutline:false,checked:true};
+function render(pending=null){const exports={};let index=0;
+ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:options}).outputText,{exports,localStorage:{},require:id=>id==='react'?{...require('react'),useEffect(){},useState:v=>{const i=index++;return [i===0?session:i===2?false:i===4?true:v,()=>{}];}}:id==='./useDiscussionInput'?{useDiscussionInput:(k,v)=>[k.endsWith('-simple-review')?review:k.endsWith('-integration-request')?pending:v,()=>{}]}:id==='./preparationReview'?helpers:id==='./questionDisplay'?{distinctDeferredQuestions:v=>v}:id==='./discussionDisplay'?{discussionDisplay:v=>v,discussionRecap:v=>v}:id==='@tauri-apps/api/core'?{invoke(){throw Error('render must not call model');}}:id.startsWith('./')?{default:()=>null}:require(id)});
+ return renderToStaticMarkup(createElement(exports.Discussion,{project:{id:'p'},kind:'outline',target:'a',title:'第一卷',artifact,artifacts:[artifact],profiles:[],profileId:'',onBusy(){},async onRefresh(){},onWrite(){}}));}
+let html=render();assert.ok(html.includes('按我的选择整合大纲'));assert.match(html,/<button[^>]*disabled=""[^>]*>确认这些内容/);assert.ok(html.includes('采用中需处理 0 条'));
+review.integrationId='r';review.integrationStamp=helpers.integrationStamp(artifact,'s','',Object.values(review.items));review.integrationSummary='已修改';review.integrationIssues=[];review.manualOutline=true;
+html=render();assert.match(html,/<button class="primary">确认这些内容/);assert.ok(html.includes('已整合完整稿'));assert.ok(!html.includes('用这份建议作为全文'));
+review.items.one.content='后来修改';html=render();assert.match(html,/<button[^>]*disabled=""[^>]*>确认这些内容/);assert.ok(html.includes('选择或内容已变化'));
+review.integrationStamp=helpers.integrationStamp(artifact,'s','',Object.values(review.items));review.integrationIssues=[{itemIds:['one'],message:'具体矛盾'}];html=render();assert.ok(html.includes('需要你决定：具体矛盾'));assert.ok(html.includes('讨论这处'));assert.match(html,/<button[^>]*disabled=""[^>]*>确认这些内容/);
+review.integrationIssues=[];html=render({requestId:'r'});assert.ok(html.includes('找回或重试整合'));assert.match(html,/<button[^>]*disabled=""[^>]*>确认这些内容/);
+console.log('PASS: exact next step, rejected conflicts nonblocking, integrated full draft confirmation, invalidated choices, item-specific issues and retry gate; rendering never calls model.');

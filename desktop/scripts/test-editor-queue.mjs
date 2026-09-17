@@ -1,0 +1,14 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import crypto from 'node:crypto';import ts from 'typescript';
+const memory=new Map();const localStorage={getItem:k=>memory.get(k)||null,setItem:(k,v)=>memory.set(k,v)};
+let rows=new Map();const receipts=new Map();let fail=false,delay=null;let calls=0;
+const invoke=async(_,p)=>{calls++;if(fail)throw Error('模拟离线');if(receipts.has(p.operationId))return receipts.get(p.operationId);if(delay)await delay;if(p.base)assert.deepEqual(rows.get(p.base.id),p.base);const saved={...p.artifact,id:crypto.randomUUID(),updatedAt:crypto.randomUUID()};rows.set(saved.id,saved);receipts.set(p.operationId,saved);return saved;};
+const source=fs.readFileSync(new URL('../src/editorQueue.ts',import.meta.url),'utf8');
+const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const exports={};vm.runInNewContext(compiled,{exports,require:()=>({invoke}),localStorage,crypto,setTimeout,clearTimeout,console});const Queue=exports.EditorQueue;
+const draft={id:'',projectId:'p',kind:'chapter',title:'测试',content:'初稿',status:'draft',metadataJson:'{}',updatedAt:''};
+const q=new Queue('test');assert.equal(calls,0);q.edit('new',draft,null);assert(memory.get(q.storageKey).includes('初稿'));await q.flush();assert.equal(rows.size,1);assert.equal(q.list().length,0);
+fail=true;q.edit('fail',{...draft,content:'离线也保留'},null);await q.flush();assert(q.list()[0].error);assert(memory.get(q.storageKey).includes('离线也保留'));
+fail=false;const restored=new Queue('test');await restored.retry();assert.equal(restored.list().length,0);assert([...rows.values()].some(a=>a.content==='离线也保留'));
+const inflight=new Queue('typing');let release;delay=new Promise(r=>{release=r;});inflight.edit('x',{...draft,content:'较早输入'},null);const saving=inflight.flush();inflight.edit('x',{...draft,content:'后续输入'},null);release();delay=null;await saving;assert.equal(inflight.list().length,0);assert([...rows.values()].some(a=>a.content==='后续输入'));
+memory.set('novel-editor-outbox-v1-broken','{invalid');const broken=new Queue('broken');assert(broken.problem);assert.throws(()=>broken.edit('x',draft,null));assert.equal(memory.get(broken.storageKey),'{invalid');
+console.log('PASS: immediate recovery journal, save/retry, restart recovery, edits during save, corrupted journal protection.');

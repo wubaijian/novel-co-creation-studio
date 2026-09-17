@@ -1,0 +1,12 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import ts from 'typescript';
+const memory=new Map();let cache={},warnings=0,full=false;
+const localStorage={getItem:k=>memory.get(k)||null,setItem:(k,v)=>{if(full)throw Error('quota');memory.set(k,v);}};
+const react={useState:()=>[cache,action=>{cache=typeof action==='function'?action(cache):action;}]};
+const source=fs.readFileSync(new URL('../src/useDiscussionInput.ts',import.meta.url),'utf8');const exports={};vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require:()=>react,localStorage,window:{alert:()=>warnings++}});
+const hook=exports.useDiscussionInput;
+hook('p-setting-hero-text','')[1]('主角的未发送想法');assert.equal(hook('p-setting-friend-text','')[0],'');hook('p-setting-friend-text','')[1]('同伴的未发送想法');assert.equal(hook('p-setting-hero-text','')[0],'主角的未发送想法');
+hook('p-outline-book-text','')[1]('全书走向');assert.equal(hook('p-outline-volume-text','')[0],'');assert.equal(hook('other-setting-hero-text','')[0],'');
+cache={};assert.equal(hook('p-setting-friend-text','')[0],'同伴的未发送想法');assert.equal(hook('p-outline-book-text','')[0],'全书走向');
+hook('p-setting-hero-answers',{})[1]({q1:'回答一',q2:'回答二'});cache={};assert.equal(hook('p-setting-hero-answers',{})[0].q2,'回答二');
+full=true;hook('p-setting-hero-text','')[1]('存储满时仍留在内存');assert.equal(warnings,1);assert.equal(hook('p-setting-hero-text','')[0],'存储满时仍留在内存');
+console.log('PASS: person, section, outline and project isolation; restart restore; question answer persistence; quota warning and in-memory preservation.');

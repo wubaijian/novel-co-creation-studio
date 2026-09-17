@@ -1,0 +1,17 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {createRequire} from 'node:module';import ts from 'typescript';
+const require=createRequire(import.meta.url);
+const source=fs.readFileSync(new URL('../src/Brainstorm.tsx',import.meta.url),'utf8');
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
+function harness(fail=false){
+ const values=[],drafts=new Map();let index=0,calls=0,lastRequest;const exports={};
+ const hook=initial=>{const i=index++;if(!(i in values))values[i]=initial;return [values[i],v=>{values[i]=typeof v==='function'?v(values[i]):v;}];};
+ vm.runInNewContext(code,{exports,crypto:{randomUUID:()=> 'request-1'},require:id=>id==='react'?{useState:hook,useRef:initial=>hook({current:initial})[0],useCallback:fn=>fn,useEffect(){}}:id==='./useDiscussionInput'?{useDiscussionInput:(key,initial)=>{if(!drafts.has(key))drafts.set(key,initial);return [drafts.get(key),v=>drafts.set(key,typeof v==='function'?v(drafts.get(key)):v)];}}:id==='./CoWritingReview'?{Modal:({children})=>children}:id==='@tauri-apps/api/core'?{async invoke(command,{request}){if(command==='load_brainstorm_conversation')return [{id:lastRequest.requestId,feedback:lastRequest.feedback,summary:'已细化',reply:[{title:'方案',content:'已生成内容'}]}];assert.equal(command,'generate_brainstorm');assert.equal(request.mode,'auto');lastRequest=request;calls++;if(fail)throw Error('模拟失败');return [{id:'card',requestId:request.requestId,title:'方案',content:'已生成内容',status:'candidate',risk:'待核对'}];}}:id.endsWith('.css')?{}:require(id)});
+ function render(){index=0;return exports.default({projectId:'p',section:'world',onClose(){},onBusy(){},async onReview(){}});}
+ function nodes(n){if(n==null||typeof n!=='object')return [];if(Array.isArray(n))return n.flatMap(nodes);return [n,...nodes(n.props?.children)];}
+ async function send(tree,label){const b=nodes(tree).find(n=>n.type==='button'&&n.props.children===label);assert.ok(b,label);b.props.onClick();await new Promise(resolve=>setImmediate(resolve));}
+ function type(tree,text){nodes(tree).find(n=>n.type==='textarea').props.onChange({target:{value:text}});}
+ return {render,nodes,send,type,drafts,calls:()=>calls,setFail:v=>fail=v};
+}
+const success=harness();let tree=success.render();success.type(tree,'先构思地形');tree=success.render();await success.send(tree,'帮我构思');tree=success.render();assert.equal(success.nodes(tree).find(n=>n.type==='textarea').props.value,'');assert.ok(success.nodes(tree).some(n=>n.type==='section'&&n.props['aria-label']==='构思讨论记录'));assert.ok(success.nodes(tree).some(n=>n.type==='button'&&n.props.children==='发送'&&n.props.disabled));assert.equal(success.calls(),1);
+const failed=harness(true);tree=failed.render();failed.type(tree,'原话不能丢');tree=failed.render();await failed.send(tree,'帮我构思');tree=failed.render();assert.equal(failed.nodes(tree).find(n=>n.type==='textarea').props.value,'原话不能丢');assert.ok(!failed.nodes(tree).some(n=>n.type==='section'));failed.type(tree,'重试期间的新草稿');failed.setFail(false);tree=failed.render();await failed.send(tree,'找回或重试上次构思');tree=failed.render();assert.equal(failed.nodes(tree).find(n=>n.type==='textarea').props.value,'重试期间的新草稿');assert.equal(failed.calls(),2);
+console.log('PASS: successful send moves original to history and clears input; failure preserves text; retry preserves newer draft; blank follow-up disabled.');

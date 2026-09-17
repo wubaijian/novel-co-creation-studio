@@ -1,0 +1,30 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+const require=createRequire(import.meta.url);
+function component(name){
+ const exports={};
+ const source=fs.readFileSync(new URL('../src/'+name+'.tsx',import.meta.url),'utf8');
+ const output=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
+ vm.runInNewContext(output,{exports,require:id=>id==='./RouteSummary'?{__esModule:true,default:({artifactId,label})=>createElement('span',{'data-artifact':artifactId},label)}:id==='./cowriteTypes'?{chapterLabel:n=>'第'+n+'章'}:id==='./CoWritingReview'?{Modal:({children})=>children}:id==='@tauri-apps/api/core'?{invoke:()=>{throw Error('Render must not call a model or backend');}}:require(id)});
+ return exports.default;
+}
+const StoryRoute=component('StoryRoute'),Overview=component('ChapterOverview');
+const state={chapters:[{id:'2',number:2,title:'第二段',draftIds:[],usedId:''},{id:'1',number:1,title:'开篇',draftIds:['d'],usedId:'d'}],activeChapter:{id:'1'},sources:[{id:'p',kind:'outline',authority:'candidate',title:'未来方向',content:'尚未发生'},{id:'h',kind:'outline',authority:'history',title:'不应显示的旧安排',content:'旧版'}]};
+const html=renderToStaticMarkup(createElement(StoryRoute,{projectId:'test',state,busy:false,onClose(){},onOpen(){},onPlan(){}}));
+assert.ok(html.indexOf('开篇')<html.indexOf('第二段'),'chapter order follows chapter number');
+assert.ok(html.includes('已有采用稿')&&html.includes('还没有正文'));
+assert.ok(html.includes('候选规划 · 尚未确认'));
+assert.ok(!html.includes('不应显示的旧安排'),'historical outlines are excluded');
+assert.ok(html.includes('data-artifact="d"'),'summary binds to adopted draft when no viewed version');
+const candidate=renderToStaticMarkup(createElement(StoryRoute,{projectId:'test',state:{...state,chapters:[{...state.chapters[1],currentId:'new'}]},busy:false,onClose(){},onOpen(){},onPlan(){}}));
+assert.ok(candidate.includes('data-artifact="new"')&&candidate.includes('当前候选稿'),'newly viewed version never inherits the adopted summary');
+const empty=renderToStaticMarkup(createElement(Overview,{projectId:'test',revision:0,onOpen(){}}));
+assert.ok(empty.includes('还没有正文'));
+const loading=renderToStaticMarkup(createElement(Overview,{projectId:'test',artifactId:'d',revision:0,onOpen(){}}));
+assert.ok(loading.includes('正在读取已保存的总结'));
+console.log('PASS: route order, draft/adopted/unwritten states, candidate/history separation, overview empty/loading states; no render-time API calls.');

@@ -1,0 +1,13 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {createRequire} from 'node:module';import {createElement} from 'react';import {renderToStaticMarkup} from 'react-dom/server';import ts from 'typescript';
+const require=createRequire(import.meta.url),source=fs.readFileSync(new URL('../src/ConflictDiscussion.tsx',import.meta.url),'utf8');
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
+function render(data){const exports={};let index=0;vm.runInNewContext(code,{exports,require:id=>id==='react'?{...require('react'),useEffect(){},useState:v=>[index++===0?data:v,()=>{}]}:id==='./useDiscussionInput'?{useDiscussionInput:(k,v)=>[v,()=>{}]}:id==='./CoWritingReview'?{Modal:({children})=>children}:id==='@tauri-apps/api/core'?{invoke(){throw Error('Rendering cannot invoke model');}}:id.endsWith('.css')?{}:require(id)});return renderToStaticMarkup(createElement(exports.default,{projectId:'p',kind:'outline',targetId:'a',itemId:'one',onClose(){},onBusy(){},async onUpdated(){}}));}
+const data={basis:{item:{id:'one',title:'危机来源',content:'原建议',conflict:'旧冲突',status:'pending',sourceText:'作者原话'},outline:{content:'已有大纲'},formal:[],groupedOriginals:[{id:'two',title:'旧条目',content:'另一种意见',sourceText:'历史原话',conflict:'旧提醒'}]},siblings:[{id:'three',title:'其他待处理内容'}],history:[]};
+let html=render(data);for(const label of ['还需讨论','这次整理的内容','已有内容','整理重复条目','另一种意见','解释清楚，帮我提个解决建议'])assert.ok(html.includes(label),label);assert.ok(!html.includes('采用这个调整，回到整理核对'));
+const reply={understanding:'保留正义，只改事件',difference:'原来内部，改成外部',impacts:'其他不动',ready:true,needsOtherChanges:false,nextQuestion:'',proposal:'调整后的完整内容',changeKind:'add'};
+data.history=[{id:'r',input:'改成外部事件',reply,status:'completed',before:'原条目全文'}];html=render(data);for(const label of ['待你核对','改前 → 改后','采用这个调整，回到整理核对','原条目全文'])assert.ok(html.includes(label),label);assert.ok(!html.includes('已解决 · 内容已确认'));
+data.history[0].status='applied';html=render(data);assert.ok(html.includes('等待最终确认'));assert.ok(!html.includes('采用这个调整，回到整理核对'));
+data.basis.item.status='accepted';html=render(data);assert.ok(html.includes('已解决 · 内容已确认'));assert.ok(!html.includes('解释清楚，帮我提个解决建议'));
+assert.ok(!source.includes('generate_outline_turn'));assert.ok(!source.includes('generate_setting_turn'));
+const parent=fs.readFileSync(new URL('../src/PreparationRoom.tsx',import.meta.url),'utf8');assert.ok(parent.includes('继续讨论这处'));assert.ok(parent.includes('conflictReviewBackup'));
+console.log('PASS: item-bound discussion, unresolved/ready/applied/resolved states, before-after history, explicit grouping and no render-time API calls.');

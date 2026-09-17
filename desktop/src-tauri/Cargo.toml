@@ -1,6 +1,6 @@
 [package]
 name = "novel_co_creation"
-version = "0.13.0"
+version = "0.28.6"
 description = "小说共创台 macOS 客户端"
 authors = ["小说共创台"]
 license = ""

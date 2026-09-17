@@ -1,0 +1,15 @@
+import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import ts from 'typescript';
+const source=fs.readFileSync(new URL('../src/discussionDisplay.ts',import.meta.url),'utf8');const exports={};
+vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});
+const id='6b8d2e52-b64c-48f7-9953-dd4ee0e10b5e';
+const original=`问题ID=${id}：主角在争取什么？\n作者回答：他追求正义，但不牺牲无辜者。\n\n问题ID=1ce8a76c-62ab-42ee-83c3-88d91cf73902：谁阻止他？\n作者回答：反派组织、势力争斗和教廷内部的扭曲人物。`;
+const shown=exports.discussionDisplay(original);assert.ok(!shown.includes('问题ID'));assert.ok(!shown.includes(id));assert.ok(shown.includes('问题：主角在争取什么？'));assert.ok(shown.includes('作者回答：他追求正义，但不牺牲无辜者。'));
+const recap=exports.discussionRecap(original);assert.ok(recap.includes('他追求正义，但不牺牲无辜者。'));assert.ok(recap.includes('反派组织、势力争斗'));assert.ok(!recap.includes('主角在争取什么'));assert.ok(!recap.includes('问题ID'));assert.ok(original.includes(id));
+const ordinary=`他把编号 ${id} 刻在门上。\n我说“问题ID=这是故事里的暗号”。`;assert.equal(exports.discussionDisplay(ordinary),ordinary);
+assert.equal(exports.discussionDisplay('问题ID=abc：普通原话'),'问题ID=abc：普通原话');
+assert.equal(exports.discussionDisplay(`问题ID=${id.toUpperCase()}: 问题\r\n作者回答：内容`),'问题：问题\r\n作者回答：内容');
+assert.equal(exports.discussionRecap('自由补充：先不决定结局。'),'先不决定结局。');
+assert.ok(exports.discussionRecap(original+'\n\n自由补充：这只是暂定。').includes('这只是暂定。'));
+assert.ok(!exports.discussionRecap(`问题ID=${id}：问题\n作者回答：${'😀'.repeat(250)}`).includes('\ufffd'));
+assert.ok(!exports.discussionRecap(`问题ID=${id}：只有问题还未回答`).includes(id));
+console.log('PASS: screenshot question IDs hidden; author wording/negation preserved; recap extracts multiple answers and free additions; ordinary identifiers untouched; Unicode and CRLF safe.');

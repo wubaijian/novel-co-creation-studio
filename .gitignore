@@ -36,6 +36,13 @@ research/
 AI产品Vibe Coding通用前端技术栈手册.md
 
 # Local notes and temporary exports
+backups/
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+*.app/
+*.archive-directory/
 *.log
 *.tmp
 *.bak

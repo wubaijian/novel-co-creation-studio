@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+const code=ts.transpileModule(fs.readFileSync(new URL('../src/rewriteJournal.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {journalKey,readJournal,saveJournal,clearJournal}=await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const values=new Map(),storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+const key=journalKey('p','a','rewrite'),notes={baseContent:'虚构原稿',extra:'保留冲突，不堆描写',selected:['f1','f2']};
+saveJournal(storage,key,notes);
+assert.deepEqual(readJournal(storage,key,notes.baseContent,['f1','f2']),notes);
+assert.deepEqual(readJournal(storage,key,notes.baseContent,['f2']).selected,['f2']);
+assert.equal(readJournal(storage,key,'已变原稿',['f1']),null);
+for(const other of [journalKey('q','a','rewrite'),journalKey('p','b','rewrite'),journalKey('p','a','expand')])assert.equal(readJournal(storage,other,notes.baseContent,['f1']),null);
+assert.throws(()=>saveJournal({setItem(){throw Error('quota');}},key,notes));
+clearJournal(storage,key);assert.equal(readJournal(storage,key,notes.baseContent,[]),null);
+console.log('Rewrite journal: restore, stale-content, feedback filtering, project/version/goal isolation, quota and clear checks passed.');

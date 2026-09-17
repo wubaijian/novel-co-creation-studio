@@ -1,0 +1,8 @@
+.long-memory {padding:20px 24px;overflow-wrap:anywhere;}
+.long-memory-coverage article {border-top:1px solid #dbe2d6;padding:12px 0;}
+.long-memory-coverage article p {margin:6px 0;}
+.long-memory small {color:#627062;line-height:1.7;display:block;}
+.long-memory details {margin-top:18px;}
+.long-memory details article,.long-memory footer {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-top:12px;}
+.long-memory details article span {flex:1;min-width:180px;}
+.long-memory footer {border-top:1px solid #dbe2d6;padding-top:16px;}
